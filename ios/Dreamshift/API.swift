@@ -1732,19 +1732,17 @@ struct API {
 
     /// `localBrowserFile` for a part of a file (a video's or sound's `Range` request): the answer is handed on piece by
     /// piece (`WebStream`), so playback starts with the first bytes instead of after the whole part has downloaded.
-    func localBrowserStream(_ path: String, headers: [String: String]) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    func localBrowserStream(_ path: String, headers: [String: String]) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
         try await ready()
         guard var r = request(path) else { throw APIError.notPaired }
         r = fresh(r)
         r.timeoutInterval = 30
         for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
-        let (bytes, resp) = try await API.session.bytes(for: r, delegate: NoRedirects.shared)
-        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (bytes, http)
+        return try await ChunkStream.open(r, session: API.session)
     }
 
     /// `shareFile` for a part of a file (see `localBrowserStream`); GET only.
-    func shareStream(_ path: String, headers: [String: String]) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    func shareStream(_ path: String, headers: [String: String]) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
         guard path.hasPrefix("/s/") else { throw URLError(.unsupportedURL) }
         try await ready()
         guard var r = request(path, method: "GET") else { throw APIError.notPaired }
@@ -1753,9 +1751,7 @@ struct API {
         r.httpShouldHandleCookies = false
         r.cachePolicy = .reloadIgnoringLocalCacheData
         for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
-        let (bytes, resp) = try await API.session.bytes(for: r, delegate: NoRedirects.shared)
-        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (bytes, http)
+        return try await ChunkStream.open(r, session: API.session)
     }
 
     /// A request of a shared page (`/s/<id>/…`, server/meshshare.ts) for the preview's web view (ShareScheme): through
@@ -2613,6 +2609,60 @@ struct API {
 }
 
 /// Hands a redirect back as the answer instead of following it (API.previewFile).
+/// A response body as it arrives, in the chunks URLSession delivers (tens of KB), not byte by byte: iterating
+/// `URLSession.AsyncBytes` costs one async step per byte, which on a few MB of video kept the phone's main thread
+/// busy and made playback in the preview stutter. Redirects are not followed (like `NoRedirects`); cancelling the
+/// stream (or the task reading it) cancels the request.
+final class ChunkStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private var head: CheckedContinuation<HTTPURLResponse, Error>?
+    private var out: AsyncThrowingStream<Data, Error>.Continuation?
+    private var task: URLSessionDataTask?
+
+    static func open(_ r: URLRequest, session: URLSession) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
+        let d = ChunkStream()
+        let stream = AsyncThrowingStream<Data, Error> { c in
+            d.out = c
+            c.onTermination = { _ in d.task?.cancel() }
+        }
+        let t = session.dataTask(with: r)
+        t.delegate = d
+        d.task = t
+        let resp: HTTPURLResponse = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPURLResponse, Error>) in
+                d.head = c
+                t.resume()
+            }
+        } onCancel: { t.cancel() }
+        return (stream, resp)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else {
+            head?.resume(throwing: URLError(.badServerResponse))
+            head = nil
+            completionHandler(.cancel)
+            return
+        }
+        head?.resume(returning: http)
+        head = nil
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        out?.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { head?.resume(throwing: error); head = nil; out?.finish(throwing: error) } else { out?.finish() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 final class NoRedirects: NSObject, URLSessionTaskDelegate {
     static let shared = NoRedirects()
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

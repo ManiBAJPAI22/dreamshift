@@ -970,28 +970,21 @@ enum WebStream {
         return HTTPURLResponse(url: url, statusCode: r.statusCode, httpVersion: "HTTP/1.1", headerFields: f)
     }
 
-    /// Hands the body on in pieces of 64 KB and finishes the task; stops quietly when the web view has stopped it.
-    @MainActor static func pour(_ bytes: URLSession.AsyncBytes, to t: WKURLSchemeTask) async throws {
-        var piece = Data()
-        piece.reserveCapacity(65_536)
-        for try await b in bytes {
+    /// Hands the body on chunk by chunk as URLSession delivers it and finishes the task; stops quietly when the web view
+    /// has stopped it.
+    @MainActor static func pour(_ chunks: AsyncThrowingStream<Data, Error>, to t: WKURLSchemeTask) async throws {
+        for try await c in chunks {
             if Task.isCancelled { return }
-            piece.append(b)
-            if piece.count >= 65_536 {
-                t.didReceive(piece)
-                piece = Data()
-                piece.reserveCapacity(65_536)
-            }
+            t.didReceive(c)
         }
         if Task.isCancelled { return }
-        if !piece.isEmpty { t.didReceive(piece) }
         t.didFinish()
     }
 
     /// The whole body, for an answer that cannot go on in pieces.
-    static func collect(_ bytes: URLSession.AsyncBytes) async throws -> Data {
+    static func collect(_ chunks: AsyncThrowingStream<Data, Error>) async throws -> Data {
         var data = Data()
-        for try await b in bytes { data.append(b) }
+        for try await c in chunks { data.append(c) }
         return data
     }
 }
