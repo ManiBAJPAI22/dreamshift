@@ -30,3 +30,4 @@ Microsoft 365 connectors (`ms365`) keep their token cache and selected account p
 
 See also (notes that name the same files; read them before you change shared rules): `http-server-routes`, `mac-guard`, `connectors-asks-you`.
 - Connector keys live in the person's vaults now (Settings › Passwords and keys › Keys, `.claude/rules/secrets.md`); the kit reads them through its link, the old stores only until 2027-06-30.
+- The start of a connector sign-in lives in `startSignin` (`server/routes/logins.ts`): `POST /api/logins/login` and `POST /api/connectors/connect` (note `connector-catalog`) both call it, so a sign-in after Connect starts exactly as one from the Connectors page.

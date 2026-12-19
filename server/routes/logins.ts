@@ -86,6 +86,48 @@ async function moveToServer(p: Person, name: string) {
   return (await refreshLogins(p, { notify: false })).connectors.find((c) => c.name === name);
 }
 
+/**
+ * A connector's sign-in, started for the person (POST /api/logins/login, and POST /api/connectors/connect once a
+ * connector that signs in is added): `body` { name, app?, redirect? }. The answer's status and body.
+ */
+export async function startSignin(ctx: Ctx, req: http.IncomingMessage, p: Person, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const name = String(body.name ?? '');
+  let row = (lastLogins(p.id) ?? (await refreshLogins(p, { notify: false }))).connectors.find((c) => c.name === name);
+  // A phone-held account: "Sign in again on the server" (from any device) moves it first. Microsoft signs in with
+  // a code instead (POST /api/logins/device), which every app shows.
+  if (row?.group === 'protected') {
+    if (ctx.actor.kind === 'agent' || ctx.via) return { status: 403, body: { error: 'Only the person signs an account in again on the server, in Settings › Connectors.' } };
+    if (row.provider === 'microsoft') return { status: 409, body: { error: 'A Microsoft account signs in on the server with a code: “Sign in again on the server” in its row in Settings › Connectors.' } };
+    // Nothing changes before the server can sign it in: its own address or a public name (below).
+    if (!signinReturnOrigin() && !publicHost(req)) return { status: 400, body: { error: noSigninHost() } };
+    row = await moveToServer(p, name);
+  }
+  // A Google account the kit keeps (googlesignin.ts): the server signs in itself in the person's browser; the
+  // sign-in's own redirect (localhost) is out of reach for a phone.
+  if (row?.group === 'account' && row.canLogin && row.email) {
+    // The server's own sign-in address first (every device opens it), through its start link (bound to the
+    // browser); else the public name, where the person's identity binds it.
+    const own = signinReturnOrigin();
+    const host = own ? null : publicHost(req);
+    if (!own && !host) return { status: 400, body: { error: noSigninHost() } };
+    const t = googleTicket(p.id, name, row.email);
+    const pagePath = `/oauth/google/${encodeURIComponent(name)}?t=${t}`;
+    const url = own ? startLink(`g:${t}`, pagePath) : `https://${host}${pagePath}`;
+    if (!url) return { status: 503, body: { error: "The server's own sign-in address stopped just now. Try again." } };
+    if (body.app === true) markAppLogin(p.id, name);
+    noteWebReturn(req, p.id, name, body.app === true);
+    return { status: 200, body: { url, ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) } };
+  }
+  const to = signinRedirect(req, p.id, name, body.redirect);
+  if ('error' in to) return { status: 400, body: to };
+  const r = await loginStart(p, name, to.redirect, signinClientId(to, p.id, name));
+  const open = openAddress(to, r.url);
+  if (typeof open !== 'string') return { status: 503, body: open };
+  if (body.app === true) markAppLogin(p.id, name);
+  noteWebReturn(req, p.id, name, body.app === true);
+  return { status: 200, body: { ...r, url: open, ...(to.loopback ? { loopback: true } : {}), ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) } };
+}
+
 /** The Microsoft sign-ins POST /api/logins/device started: terminal id → whose it is. Only these answer on
  *  GET /api/logins/device/<id>, and only to that person (never another terminal's output). */
 const deviceLogins = new Map<string, string>();
@@ -112,42 +154,8 @@ export function register(router: Router) {
         return json(res, 200, { redirect: r.redirect });
       }
       if (what === 'login' && method === 'POST') {
-        const body = await readBody(req);
-        const name = String(body.name ?? '');
-        let row = (lastLogins(p.id) ?? (await refreshLogins(p, { notify: false }))).connectors.find((c) => c.name === name);
-        // A phone-held account: "Sign in again on the server" (from any device) moves it first. Microsoft signs in with
-        // a code instead (POST /api/logins/device), which every app shows.
-        if (row?.group === 'protected') {
-          if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only the person signs an account in again on the server, in Settings › Connectors.' });
-          if (row.provider === 'microsoft') return json(res, 409, { error: 'A Microsoft account signs in on the server with a code: “Sign in again on the server” in its row in Settings › Connectors.' });
-          // Nothing changes before the server can sign it in: its own address or a public name (below).
-          if (!signinReturnOrigin() && !publicHost(req)) return json(res, 400, { error: noSigninHost() });
-          row = await moveToServer(p, name);
-        }
-        // A Google account the kit keeps (googlesignin.ts): the server signs in itself in the person's browser; the
-        // sign-in's own redirect (localhost) is out of reach for a phone.
-        if (row?.group === 'account' && row.canLogin && row.email) {
-          // The server's own sign-in address first (every device opens it), through its start link (bound to the
-          // browser); else the public name, where the person's identity binds it.
-          const own = signinReturnOrigin();
-          const host = own ? null : publicHost(req);
-          if (!own && !host) return json(res, 400, { error: noSigninHost() });
-          const t = googleTicket(p.id, name, row.email);
-          const pagePath = `/oauth/google/${encodeURIComponent(name)}?t=${t}`;
-          const url = own ? startLink(`g:${t}`, pagePath) : `https://${host}${pagePath}`;
-          if (!url) return json(res, 503, { error: "The server's own sign-in address stopped just now. Try again." });
-          if (body.app === true) markAppLogin(p.id, name);
-          noteWebReturn(req, p.id, name, body.app === true);
-          return json(res, 200, { url, ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) });
-        }
-        const to = signinRedirect(req, p.id, name, body.redirect);
-        if ('error' in to) return json(res, 400, to);
-        const r = await loginStart(p, name, to.redirect, signinClientId(to, p.id, name));
-        const open = openAddress(to, r.url);
-        if (typeof open !== 'string') return json(res, 503, open);
-        if (body.app === true) markAppLogin(p.id, name);
-        noteWebReturn(req, p.id, name, body.app === true);
-        return json(res, 200, { ...r, url: open, ...(to.loopback ? { loopback: true } : {}), ...(body.app === true ? { callbackScheme: 'taskdesk' } : {}) });
+        const r = await startSignin(ctx, req, p, await readBody(req));
+        return json(res, r.status, r.body);
       }
       // The desktop app's loopback listener got the provider's answer: only for a sign-in started for this person and
       // connector (takeSignin, single use, 15 min); the kit then checks the state and its PKCE verifier again.

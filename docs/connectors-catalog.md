@@ -126,6 +126,24 @@ with `content-security-policy: default-src 'none'`). The phone apps load the sam
 4. `taskdesk add` then `apply`. The answer: `{ name, next: "done" | "signin" }`; `signin` comes with the sign-in link
    (the same as `POST /api/logins/login`).
 
+Details of the server (`server/routes/connectorcatalog.ts`):
+
+- Catalog entries also carry `name` (the manifest id, the connector's default name), `registryName`, `featured` (its
+  rank) and `note` when set. A registry entry's `id` is its registry name (`com.example/server`), which is what
+  Connect and `taskdesk add` take; built-in and team entries keep their manifest id. The answer has `indexing: true`
+  while the service has no index of the registry yet, and `warning` when the kit could not list its manifests.
+- `source` takes `dreamshift`, `team`, `vendor`, `community`, `proxy` or `url`; `source`, `kind` and `category` take a
+  comma list. Each facet counts the entries that match `q` and the two other filters.
+- Connect also takes `app` and `redirect` (as `POST /api/logins/login`). Missing values: 400
+  `{ error, plan: { name, kind, keys, vars, missing }, missing: { keys, vars, clientId? } }` (`clientId: true` for an
+  `oauth-app` without one). Only key and var names of the plan are taken. The client secret is stored as
+  `<NAME>_CLIENT_SECRET` and handed to `add` as `--client-secret-key`. `next: "signin"` comes with `url` (and
+  `loopback`, `callbackScheme` like the login route), or `device: "microsoft" | "github"` (the app starts that sign-in
+  as today), or `error` when the sign-in cannot start (the connector is added either way); on a computer for one
+  person with `command`, the kit's sign-in command for a terminal of the app.
+- Server team manifests: admins put them into `<data>/connectors.d/` on the server (`TASKDESK_TEAM_CONNECTORS_DIR`
+  overrides); there is no route that writes them.
+
 Every app shows the same form from the entry's `auth` and `vars`: one field per key (secure input, the help line, a
 link to the key page), one per var, the account name for services with `accounts`, the level (Fills at once / Asks you
 / Never for agents) and two buttons: **Connect** and **Do it for me** (the agent brief, `connectPrompt`, built from the

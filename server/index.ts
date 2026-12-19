@@ -72,6 +72,9 @@ import { MAIL_IMG, serveMailImage } from './mailimg.ts';
 import * as tasks from './routes/tasks.ts';
 import * as accounts from './routes/accounts.ts';
 import * as connectors from './routes/connectors.ts';
+import * as connectorCatalogRoutes from './routes/connectorcatalog.ts';
+import { ICON_PREFIX, serveIcon } from './connectoricons.ts';
+import { startConnectorIndex } from './connectorindex.ts';
 import * as logins from './routes/logins.ts';
 import { setLoginsIo, startLogins } from './logins.ts';
 import { handleKitApi } from './kitlink.ts';
@@ -161,7 +164,7 @@ if (SOCKET && (await probeSocket(SOCKET)) === 'live') {
 }
 
 const router = new Router();
-for (const m of [publishRoutes, devServerRoutes, tasks, system, speechRoutes, media, accounts, places, clipboardRoutes, settings, mac, connectors, logins, browser, agents, notify, mobilePair, siteLogins, passwordRoutes, todosRoutes, soundRoutes, inboxSendRoutes, inboxRoutes, snippetRoutes, issuesRoutes, whatsappRoutes, channelRoutes, usageRoutes, botRoutes, setupRoutes, updateRoutes, errorRoutes, peopleAdminRoutes, reportRoutes, meshRoutes, memoryRoutes, careRoutes, computerImportRoutes, joinHandoverRoutes, webhookRoutes, sessionImportRoutes, secretRoutes, approvalRoutes]) m.register(router);
+for (const m of [publishRoutes, devServerRoutes, tasks, system, speechRoutes, media, accounts, places, clipboardRoutes, settings, mac, connectorCatalogRoutes, connectors, logins, browser, agents, notify, mobilePair, siteLogins, passwordRoutes, todosRoutes, soundRoutes, inboxSendRoutes, inboxRoutes, snippetRoutes, issuesRoutes, whatsappRoutes, channelRoutes, usageRoutes, botRoutes, setupRoutes, updateRoutes, errorRoutes, peopleAdminRoutes, reportRoutes, meshRoutes, memoryRoutes, careRoutes, computerImportRoutes, joinHandoverRoutes, webhookRoutes, sessionImportRoutes, secretRoutes, approvalRoutes]) m.register(router);
 
 /** Server-wide changes that are the admin's in multiplayer (in route modules that do not check it themselves). */
 const adminOnly = (method: string, parts: string[]) => parts[1] === 'places' && method !== 'GET';
@@ -340,6 +343,16 @@ const onRequest: http.RequestListener = (req, res) => {
       return;
     }
     serveAvatar(res, url.pathname);
+    return;
+  }
+  if (url.pathname.startsWith(ICON_PREFIX) && req.method === 'GET') {
+    // A catalog entry's icon from outside Dreamshift (connectoricons.ts): an <img> cannot send the x-taskdesk header,
+    // so only the Host check, like the built-in icons in /connectors/. Only addresses the catalog named are fetched.
+    if (!allowedHost(req)) {
+      res.writeHead(403).end();
+      return;
+    }
+    void serveIcon(res, url.pathname).catch(() => res.headersSent || res.writeHead(500).end());
     return;
   }
   if (url.pathname === '/media') {
@@ -812,6 +825,8 @@ server.listen(PORT, '127.0.0.1', () => {
     setTimeout(tick, 120_000).unref();
     setInterval(tick, 5 * 60_000).unref();
   }
+  // The MCP Registry's index for the connector catalog (connectorindex.ts): read now, fetched in the background.
+  if (!DEMO) startConnectorIndex();
   // Model prices for Settings › AI cost, fetched again every 12 hours (prices.ts).
   startPrices(DATA_DIR);
   startPlanPrices(DATA_DIR);

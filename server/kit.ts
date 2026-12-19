@@ -3,10 +3,14 @@
 // through the run-as wrapper (mode `kit`) and reads its JSON. The kit prints names and states only, never a key or
 // token. A key value goes in on stdin (`secret set NAME --stdin`), never in argv: command lines are readable by
 // every user on the machine.
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
 import type { Person } from './people.ts';
 import { runAs, stopRunAs } from './runas.ts';
 import { rememberSignin } from './oauthcallback.ts';
+import { cleanEnv } from './env.ts';
+import { kitBin } from './kitcmd.ts';
 
 export type KitPerson = Pick<Person, 'id' | 'linuxUser'>;
 
@@ -26,16 +30,21 @@ const TIMEOUT = 60_000;
 const SLOW_TIMEOUT = 120_000;
 const MAX_OUT = 4 * 1024 * 1024;
 
-type RunOpts = { stdin?: string; timeoutMs?: number; onStdout?: (chunk: string) => void; signal?: AbortSignal };
+/** `env`: TASKDESK_* names only (the run-as wrapper refuses others), never a secret (that goes on stdin). */
+type RunOpts = { stdin?: string; timeoutMs?: number; onStdout?: (chunk: string) => void; signal?: AbortSignal; env?: Record<string, string> };
 
-/** Runs `taskdesk <args>` as the person. Resolves with the exit code and output; rejects on a timeout. */
-function runKit(person: KitPerson, args: string[], opts: RunOpts = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+/**
+ * Runs `taskdesk <args>` as the person. Resolves with the exit code and output; rejects on a timeout. `person` null:
+ * single-user Dreamshift, where the service's own user is the person: the kit of this install runs directly.
+ */
+function runKit(person: KitPerson | null, args: string[], opts: RunOpts = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   if (opts.signal?.aborted) return Promise.reject(new KitError('The kit request was cancelled.', null));
-  const unit = `td-kit-${person.id}-${randomUUID().slice(0, 8)}`.slice(0, 63);
   return new Promise((resolve, reject) => {
-    let child: ReturnType<typeof runAs>;
+    let child: ReturnType<typeof spawn> & { unit?: string };
     try {
-      child = runAs(person, 'kit', args, { cwd: kitHome(person), unit });
+      child = person
+        ? runAs(person, 'kit', args, { cwd: kitHome(person), unit: `td-kit-${person.id}-${randomUUID().slice(0, 8)}`.slice(0, 63), ...(opts.env ? { env: opts.env } : {}) })
+        : spawn(process.execPath, [kitBin(), ...args], { cwd: os.homedir(), env: cleanEnv(opts.env ?? {}), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
       reject(new KitError((e as Error).message, null));
       return;
@@ -48,7 +57,7 @@ function runKit(person: KitPerson, args: string[], opts: RunOpts = {}): Promise<
       child.kill('SIGTERM');
     }, opts.timeoutMs ?? TIMEOUT);
     // Stopped from outside: the whole unit ends (the kit's own SIGTERM handler tidies up).
-    const stop = () => void stopRunAs(child.unit).catch(() => child.kill('SIGTERM'));
+    const stop = () => (child.unit ? void stopRunAs(child.unit).catch(() => child.kill('SIGTERM')) : void child.kill('SIGTERM'));
     opts.signal?.addEventListener('abort', stop, { once: true });
     const cleanup = () => {
       clearTimeout(timer);
@@ -84,7 +93,7 @@ function failure(args: string[], r: { code: number | null; stdout: string; stder
 }
 
 /** Runs `taskdesk <args> --json` as the person and returns the parsed JSON. A JSON {ok:false,error} is an error. */
-export async function kitJson(person: KitPerson, args: string[], opts: RunOpts = {}): Promise<unknown> {
+export async function kitJson(person: KitPerson | null, args: string[], opts: RunOpts = {}): Promise<unknown> {
   const full = [...args, '--json'];
   const r = await runKit(person, full, opts);
   let parsed: unknown;
@@ -102,7 +111,7 @@ export async function kitJson(person: KitPerson, args: string[], opts: RunOpts =
 }
 
 /** Runs a kit command without JSON output (add, remove, search, secret set/rm, apply); returns stdout. */
-export async function kitText(person: KitPerson, args: string[], opts: RunOpts = {}): Promise<string> {
+export async function kitText(person: KitPerson | null, args: string[], opts: RunOpts = {}): Promise<string> {
   const r = await runKit(person, args, opts);
   if (r.code !== 0) throw failure(args, r);
   return r.stdout;
@@ -328,7 +337,7 @@ export async function keyNames(person: KitPerson): Promise<{ backend: string; na
 }
 
 /** Stores a key (value on stdin), then registers the connectors that waited for it. */
-export async function setKey(person: KitPerson, name: string, value: string): Promise<void> {
+export async function setKey(person: KitPerson | null, name: string, value: string): Promise<void> {
   if (!KEY_NAME.test(name)) throw new KitError('A key name has upper-case letters, digits and underscores only.', null);
   if (name === GATEWAY_KEY) throw new KitError(`${GATEWAY_KEY} is your gateway key; change it with taskdesk export-to from your Mac.`, null);
   if (typeof value !== 'string' || !value.trim()) throw new KitError('The key is empty.', null);

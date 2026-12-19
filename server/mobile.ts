@@ -26,6 +26,7 @@ import { mobileCtx } from './localctx.ts';
 import { getPerson, isMultiplayer, listPeople } from './people.ts';
 import { isLocalBrowserPath, LEGACY_PREVIEW_PREFIX, localBrowserAccess, serveLocalBrowser } from './localbrowser.ts';
 import { AVATAR_PATH, serveAvatar } from './avatars.ts';
+import { ICON_PREFIX, serveBuiltinIcon, serveIcon } from './connectoricons.ts';
 import { isServer } from './mode.ts';
 import { meshConfig } from './mesh.ts';
 import { SHARE_PREFIX, servePhoneShare } from './meshshare.ts';
@@ -544,7 +545,8 @@ export function allowed(method: string, parts: string[]): boolean {
   // catalog name or a URL) and remove one, and the connectors per folder (read, save). The route refuses agents for
   // every change (server/routes/connectors.ts).
   if (parts[1] === 'connectors' && parts.length === 2) return method === 'GET' || method === 'POST';
-  if (parts[1] === 'connectors' && parts.length === 3) return ['prompt', 'list', 'search'].includes(parts[2]) ? method === 'GET' : ['add', 'remove'].includes(parts[2]) && method === 'POST';
+  // The catalog (read) and Connect (docs/connectors-catalog.md, routes/connectorcatalog.ts).
+  if (parts[1] === 'connectors' && parts.length === 3) return ['prompt', 'list', 'search', 'catalog'].includes(parts[2]) ? method === 'GET' : ['add', 'remove', 'connect'].includes(parts[2]) && method === 'POST';
   // Logins: the person's connector logins and keys (names only), log in again, replace or check a key, a connector's
   // level (the route refuses agents; the phone asks for Face ID before loosening it), and a Microsoft
   // account's sign-in with a code (start it, read its code; the route refuses agents and answers only its person).
@@ -923,6 +925,10 @@ export function mobileHandler(api: ApiHandler, media: Handler, localCtx = mobile
         // token, which the app's own loader adds, so the page shows on an origin of the app's own, never here.
         if (url.pathname.startsWith(SHARE_PREFIX)) return void servePhoneShare(req, res, url, ctx.person, isMultiplayer());
         if (url.pathname === '/media' && method === 'GET') return void media(req, res, url, ctx);
+        // A catalog entry's icon from outside Dreamshift (connectoricons.ts), the same address the web loads.
+        if (url.pathname.startsWith(ICON_PREFIX) && method === 'GET') return void serveIcon(res, url.pathname).catch(() => res.headersSent || res.writeHead(500).end());
+        // A built-in connector's icon (web/public/connectors/), the address the catalog names for it.
+        if (url.pathname.startsWith('/connectors/') && method === 'GET') return serveBuiltinIcon(res, url.pathname);
         // A person's profile picture (avatars.ts): with the phone's bearer token, for the people of a shared server.
         if (url.pathname.startsWith(AVATAR_PATH) && method === 'GET') {
           if (!isMultiplayer()) return json(res, 404, { error: 'Not found' });
