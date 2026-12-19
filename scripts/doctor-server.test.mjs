@@ -24,4 +24,5 @@ test('doctor-server.sh: no Tailscale section, no transition warning, listening a
   assert.doesNotMatch(sh, /Taskdesk stops supporting Tailscale|tailscale serve status|tailscale up|tailscale ip -4 (>|2)/);
   assert.match(sh, /ok "Dreamshift and Chrome listen on loopback only"/);
   assert.doesNotMatch(sh, /Tailscale address/);
+  assert.match(sh, /sshd -T -C user=root,host=localhost,addr=127\.0\.0\.1,laddr=127\.0\.0\.1,lport=22/);
 });
