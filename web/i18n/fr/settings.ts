@@ -743,6 +743,7 @@ export const FR_SETTINGS: Record<string, string> = {
   "Active webhooks": "Webhooks actifs",
   "No incoming webhooks yet": "Aucun webhook entrant pour le moment",
   "Incoming webhooks stay off until you create one.": "Les webhooks entrants restent désactivés tant que vous n’en créez pas.",
+  "1 use": "1 utilisation",
   "{n} uses": "{n} utilisations",
   "Revoke": "Révoquer",
   "Revoking…": "Révocation…",

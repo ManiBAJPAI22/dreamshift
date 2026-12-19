@@ -762,6 +762,7 @@ export const DE_SETTINGS: Record<string, string> = {
   "Active webhooks": "Aktive Webhooks",
   "No incoming webhooks yet": "Noch keine eingehenden Webhooks",
   "Incoming webhooks stay off until you create one.": "Eingehende Webhooks bleiben aus, bis du einen erstellst.",
+  "1 use": "1 Aufruf",
   "{n} uses": "{n} Aufrufe",
   "Revoke": "Widerrufen",
   "Revoking…": "Widerrufe…",

@@ -207,6 +207,7 @@
   "Copy curl": "Copiar curl",
   "This secret URL is shown once. Copy it now — Dreamshift stores only a hash of the token.": "Esta URL secreta se muestra una sola vez. Cópiala ahora — Dreamshift solo guarda un hash del token.",
   "No incoming webhooks yet": "Aún no hay webhooks entrantes",
+  "1 use": "1 uso",
   "{n} uses": "{n} usos",
   "Replies enabled for “{name}”": "Respuestas activadas para «{name}»",
   "Replies disabled for “{name}”": "Respuestas desactivadas para «{name}»",

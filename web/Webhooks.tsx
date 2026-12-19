@@ -175,7 +175,7 @@ export function WebhooksPane({ onFlash }: { onFlash: (msg: string) => void }) {
             <SetRow
               key={item.id}
               label={item.name}
-              status={`${item.prefix}…${item.cwd ? ` · ${item.cwd}` : ""} · ${tr("{n} uses", { n: item.useCount })}`}
+              status={`${item.prefix}…${item.cwd ? ` · ${item.cwd}` : ""} · ${item.useCount === 1 ? tr("1 use") : tr("{n} uses", { n: item.useCount })}`}
             >
               <Button
                 variant="outline"
