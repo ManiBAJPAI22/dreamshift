@@ -351,7 +351,7 @@ struct OnboardingView: View {
                     } else {
                         HStack(spacing: 5) {
                             ForEach(0..<3, id: \.self) { _ in
-                                Dot(.idle)
+                                Dot(tone: .muted, size: .sm)
                             }
                         }
                         .padding(.horizontal, 4)
