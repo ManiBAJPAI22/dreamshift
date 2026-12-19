@@ -675,6 +675,7 @@ export const ES_LOGINS: Record<string, string> = {
   "1Password, Bitwarden or KeePassXC": "1Password, Bitwarden o KeePassXC",
   "Phone ready": "Móvil listo",
   "Phone not set up": "Móvil sin configurar",
+  "1 computer": "1 ordenador",
   "{n} computers": "{n} ordenadores",
   "The key for your vaults moves into the Mac's Secure Enclave, so no other program there can use it: Touch ID once, then confirm on your phone": "La clave de tus bóvedas pasa a la Secure Enclave del Mac para que ningún otro programa allí pueda usarla: Touch ID una vez y luego confirma en tu móvil",
   "Make your passwords safer on {host}": "Haz más seguras tus contraseñas en {host}",

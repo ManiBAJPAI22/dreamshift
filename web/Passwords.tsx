@@ -321,7 +321,7 @@ export function PasswordsPage({ flash, top }: { flash: (text: string) => void; /
             </SetGroup>
           ) : null}
           <SubpageRow label={tr("Connections")} status={connected.length ? tr("{n} connected", { n: connected.length }) : tr("1Password, Bitwarden or KeePassXC")} onOpen={() => setSub("connections")} />
-          {own && <SubpageRow label={tr("Devices")} status={[own.phone ? tr("Phone ready") : tr("Phone not set up"), computers ? tr("{n} computers", { n: computers }) : ""].filter(Boolean).join(" · ")} onOpen={() => setSub("devices")} />}
+          {own && <SubpageRow label={tr("Devices")} status={[own.phone ? tr("Phone ready") : tr("Phone not set up"), computers === 1 ? tr("1 computer") : computers ? tr("{n} computers", { n: computers }) : ""].filter(Boolean).join(" · ")} onOpen={() => setSub("devices")} />}
         </>
       )}
     </>

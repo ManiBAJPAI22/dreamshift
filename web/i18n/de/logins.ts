@@ -735,6 +735,7 @@ export const DE_LOGINS: Record<string, string> = {
   "1Password, Bitwarden or KeePassXC": "1Password, Bitwarden oder KeePassXC",
   "Phone ready": "Handy bereit",
   "Phone not set up": "Handy nicht eingerichtet",
+  "1 computer": "1 Computer",
   "{n} computers": "{n} Computer",
   // The one-time switch to the bound key (web/BindSwitch.tsx, the sidebar notice in App.tsx)
   "The key for your vaults moves into the Mac's Secure Enclave, so no other program there can use it: Touch ID once, then confirm on your phone": "Der Schlüssel für deine Tresore zieht in die Secure Enclave des Mac, damit kein anderes Programm dort ihn nutzen kann: einmal Touch ID, dann am Handy bestätigen",
