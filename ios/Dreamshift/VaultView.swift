@@ -236,7 +236,8 @@ struct GrantCalls: View {
         } else {
             ForEach(Array(g.calls.suffix(30).reversed().enumerated()), id: \.offset) { _, c in
                 HStack(alignment: .top) {
-                    Text(Date(timeIntervalSince1970: c.at / 1000), style: .time).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    // An earlier access ran days ago: its calls name the day then ("Tue 09:30", "24 Nov 09:30"), not only the time.
+                    Text(BotStats.when(c.at)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     Text(c.tool).font(.caption2.monospaced()).lineLimit(2)
                     Spacer()
                     Text(c.status).font(.caption2).foregroundStyle(c.status == "ok" ? Color.secondary : Color.red)
