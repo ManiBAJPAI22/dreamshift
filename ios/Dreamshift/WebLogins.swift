@@ -699,7 +699,11 @@ struct AddVaultSheet: View {
             if !free {
                 // Its list right away (this phone has the token in hand: no Face ID needed for that).
                 let r = try await sendList(api: api, person: page.person, slug: slug, name: pick, token: t)
-                text = (r.failed == nil ? tr("{name} is added: {n} logins.", ["name": pick, "n": r.items]) : tr("{name} is added: {n} logins, some not read yet.", ["name": pick, "n": r.items])).replacingOccurrences(of: "..", with: ".")
+                // One login says so in the singular (Android's VaultModel.addVault the same).
+                let added = r.failed == nil
+                    ? (r.items == 1 ? tr("{name} is added: 1 login.", ["name": pick]) : tr("{name} is added: {n} logins.", ["name": pick, "n": r.items]))
+                    : (r.items == 1 ? tr("{name} is added: 1 login, some not read yet.", ["name": pick]) : tr("{name} is added: {n} logins, some not read yet.", ["name": pick, "n": r.items]))
+                text = added.replacingOccurrences(of: "..", with: ".")
             }
             token = ""
             readOnly = ""

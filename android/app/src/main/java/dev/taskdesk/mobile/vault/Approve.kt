@@ -344,7 +344,11 @@ object Approve {
         for ((v, token, slug) in open) {
             try {
                 val (n, failed) = sendList(api, ctx, page.person, slug, v.name, token.getOrThrow())
-                if (failed != null) { ok = false; lines += tr("{vault}: {n} logins, some not read yet ({error})", "vault" to v.name, "n" to n, "error" to failed.take(80)) } else lines += tr("{vault}: {n} logins", "vault" to v.name, "n" to n)
+                // One login says so in the singular, as on the iPhone (ApproveActions.syncLists).
+                if (failed != null) {
+                    ok = false
+                    lines += if (n == 1) tr("{vault}: 1 login, some not read yet ({error})", "vault" to v.name, "error" to failed.take(80)) else tr("{vault}: {n} logins, some not read yet ({error})", "vault" to v.name, "n" to n, "error" to failed.take(80))
+                } else lines += if (n == 1) tr("{vault}: 1 login", "vault" to v.name) else tr("{vault}: {n} logins", "vault" to v.name, "n" to n)
             } catch (e: Exception) {
                 ok = false
                 lines += "${v.name}: ${e.message}"

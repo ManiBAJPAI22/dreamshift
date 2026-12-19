@@ -622,5 +622,8 @@
   "Sending…": "Enviando…",
   "Telling the agent.": "Avisando al agente.",
   "Confirmed. Dreamshift completes it now.": "Confirmado. Dreamshift lo completa ahora.",
-  "Keep the computer awake while chats work": "Mantener el ordenador activo mientras trabajan los chats"
+  "Keep the computer awake while chats work": "Mantener el ordenador activo mientras trabajan los chats",
+  "{name} is added: 1 login.": "{name} se ha añadido: 1 inicio de sesión.",
+  "{name} is added: 1 login, some not read yet.": "{name} se ha añadido: 1 inicio de sesión, algunos aún sin leer.",
+  "1 login, some not read yet ({error})": "1 inicio de sesión, algunos aún sin leer ({error})"
 }

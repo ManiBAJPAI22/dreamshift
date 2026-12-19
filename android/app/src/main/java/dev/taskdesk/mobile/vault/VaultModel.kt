@@ -674,7 +674,13 @@ class VaultModel(private val app: Application, private val scope: CoroutineScope
         var text = tr("{name} is added.", "name" to name)
         if (!free) {
             val (n, failed) = Approve.sendList(a, app, logins.person, slug, name, t)
-            text = if (failed == null) tr("{name} is added: {n} logins.", "name" to name, "n" to n) else tr("{name} is added: {n} logins, some not read yet.", "name" to name, "n" to n)
+            // One login says so in the singular, as on the iPhone (WebLogins' AddVaultSheet).
+            text = when {
+                failed == null && n == 1 -> tr("{name} is added: 1 login.", "name" to name)
+                failed == null -> tr("{name} is added: {n} logins.", "name" to name, "n" to n)
+                n == 1 -> tr("{name} is added: 1 login, some not read yet.", "name" to name)
+                else -> tr("{name} is added: {n} logins, some not read yet.", "name" to name, "n" to n)
+            }
         }
         load()
         return Note(true, text)
