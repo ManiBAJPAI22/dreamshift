@@ -497,6 +497,9 @@ class MainActivity : ComponentActivity() {
                     // "Share to…" is the list itself: on a wide window it takes the whole width, not a second list beside it.
                     showList = tab == Store.Tab.TASKS && !(sharePick != null && pairing != null) && !(listHidden && (open != null || newTask)) && !(split != null && preview != null && open != null),
                     list = { CompositionLocalProvider(dev.taskdesk.mobile.ui.LocalOpenTask provides open) { taskList() } },
+                    bottomBar = if (pairing?.isDemo == true && !addingServer && intent?.getBooleanExtra("noDemoBar", false) != true) ({
+                        dev.taskdesk.mobile.ui.LeaveDemoBar(onLeave = store::unpair)
+                    }) else null,
                 ) {
                     when {
                         pairing == null || addingServer -> {

@@ -79,28 +79,30 @@ struct SetupWizardView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    SetupPhaseBar(flow: flow, ctx: ctx)
-                    screen
-                    if let f = engine.failure { Text(f).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
-                    if let flash { Text(flash).font(.footnote).foregroundStyle(Palette.inkMuted) }
+            VStack(spacing: 0) {
+                SetupHeaderBar(
+                    flow: flow,
+                    ctx: ctx,
+                    onBack: SetupFlow.canBack(flow) ? { goBack() } : nil,
+                    backDisabled: renting || joining
+                )
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let say = mascotLine {
+                            SetupMascot(say: say)
+                        }
+                        screen
+                        if let f = engine.failure { Text(f).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
+                        if let flash { Text(flash).font(.footnote).foregroundStyle(Palette.inkMuted) }
+                    }
+                    .padding(20)
                 }
-                .padding(20)
+                .id(flow.atId)
             }
-            .id(flow.atId)
             .background(Palette.bg)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             // The steps swap in place (no push): the swipe from the left edge goes back like the Back button.
             .edgeSwipeBack(enabled: SetupFlow.canBack(flow) && !renting && !joining) { goBack() }
-            .toolbar {
-                if SetupFlow.canBack(flow) {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { goBack() } label: { Label(tr("Back"), systemImage: "chevron.left") }
-                            .disabled(renting || joining)
-                    }
-                }
-            }
             .navigationDestination(isPresented: $scanning) { PairView() }
         }
         .onAppear(perform: start)
@@ -208,6 +210,39 @@ struct SetupWizardView: View {
         }
     }
 
+    private var mascotLine: String? {
+        switch flow.at {
+        case .whereTo?: return tr("Hi! First, a home for your agents.")
+        case .ownServer?: return tr("Quick check — then we will connect it.")
+        case .host?: return tr("Any of these works. The first one fits you best.")
+        case .hostKey?: return tr("This is the only fiddly part, promise.")
+        case .hostPlan?: return engine.model?.kind == "setup" ? tr("Pick the VPS, I do the rest.") : tr("The recommended size is plenty to start.")
+        case .hostOther?: return tr("Plenty of choice out there.")
+        case .manual?: return tr("Take your time, I’ll wait here.")
+        case .command?: return tr("One line, and the server does the rest.")
+        case .agent?: return tr("Your coding agent can handle this.")
+        case .progress?:
+            let m = engine.model
+            let w = engine.watch
+            let createFailed = w == nil && (m.map { !$0.creating && ($0.step == "failed" || ($0.step == "plan" && !$0.error.isEmpty)) } ?? false)
+            let failed = w?.phase == "failed" || createFailed || engine.ended != nil
+            let canConnect = engine.join != nil && !joining
+            return failed ? tr("Hmm, something got stuck. Let’s look.") : canConnect ? tr("Your server is ready!") : tr("Grab a coffee, I’ll keep an eye on it.")
+        case .invite?: return tr("Welcome back!")
+        default: return nil
+        }
+    }
+
+    private func hostMonogram(_ id: String) -> String {
+        switch id {
+        case "hetzner": return "H" // i18n-ignore: brand monogram
+        case "digitalocean": return "DO" // i18n-ignore: brand monogram
+        case "vultr": return "V" // i18n-ignore: brand monogram
+        case "linode": return "A" // i18n-ignore: brand monogram
+        default: return "…" // i18n-ignore: symbol
+        }
+    }
+
     /// S1: choose between setting up a new server or using an existing server.
     private var whereScreen: some View {
         let pick = wherePick == "existing" ? "existing" : "rent"
@@ -215,15 +250,13 @@ struct SetupWizardView: View {
             heading(tr("Your agents need a computer that never sleeps"),
                     tr("Dreamshift runs on a small server that stays on while your computer sleeps, so your agents keep working and you can reach them from your phone."))
             VStack(spacing: 10) {
-                SetupChoiceRow(selected: pick == "rent", title: tr("Set up a new server for me")) { wherePick = "rent" }
-                SetupChoiceRow(selected: pick == "existing", title: tr("I already have a server")) { wherePick = "existing" }
+                SetupChoiceRow(selected: pick == "rent", title: tr("Set up a new server for me"), badge: tr("Recommended"), systemImage: "server.rack") { wherePick = "rent" }
+                SetupChoiceRow(selected: pick == "existing", title: tr("I already have a server"), systemImage: "terminal") { wherePick = "existing" }
             }
+            SetupDataFlow()
             SetupPrimaryButton(title: tr("Continue")) { go(SetupFlow.Answers(where: pick)) }
             // Phone only (PHONE_WHY "where:demo"): a look at the app without a server.
-            Button(tr("Try the demo")) { store.startDemo() }
-                .font(.footnote.weight(.semibold)).foregroundStyle(Palette.inkMuted)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 8)
+            SetupSecondaryButton(title: tr("Try the demo"), brandMark: true) { store.startDemo() }
         }
     }
 
@@ -234,8 +267,8 @@ struct SetupWizardView: View {
             heading(tr("Is Dreamshift already on your server?"),
                     tr("Choose whether you need to install Dreamshift on this server or connect to an existing installation."))
             VStack(spacing: 10) {
-                SetupChoiceRow(selected: pick == "install", title: tr("Dreamshift is not on the server yet"), subtitle: tr("Install Dreamshift on an Ubuntu server you already rent. You run one command and Dreamshift does the rest."), badge: tr("Default")) { ownChoice = "install" }
-                SetupChoiceRow(selected: pick == "invite", title: tr("Dreamshift is already installed on my server"), subtitle: tr("You set it up before and have an invite link from it.")) { ownChoice = "invite" }
+                SetupChoiceRow(selected: pick == "install", title: tr("Dreamshift is not on the server yet"), subtitle: tr("Install Dreamshift on an Ubuntu server you already rent. You run one command and Dreamshift does the rest."), badge: tr("Default"), systemImage: "arrow.down.circle") { ownChoice = "install" }
+                SetupChoiceRow(selected: pick == "invite", title: tr("Dreamshift is already installed on my server"), subtitle: tr("You set it up before and have an invite link from it."), systemImage: "qrcode") { ownChoice = "invite" }
             }
             SetupPrimaryButton(title: tr("Continue")) { go(SetupFlow.Answers(ownServer: pick)) }
         }
@@ -246,14 +279,15 @@ struct SetupWizardView: View {
         let rec = SetupFlow.recommendedHost(Self.tz)
         let ids = Self.hostsShown.map(\.id) + ["other"]
         let pick = ids.contains(host) ? host : (ids.contains(flow.answers.host ?? "") ? flow.answers.host! : rec)
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             heading(tr(SetupFlow.screen(.host).title), tr("You rent the server there and pay them directly. Dreamshift does the setup."))
             ForEach(Self.hostsShown, id: \.id) { h in
                 SetupChoiceRow(selected: pick == h.id, title: h.name,
                                subtitle: h.id == "hetzner" && !SetupFlow.inEurope(Self.tz) ? tr("Lowest price in Europe, but much more expensive outside Europe.") : tr(h.note),
-                               badge: h.id == rec ? tr("Recommended") : "") { host = h.id }
+                               badge: h.id == rec ? tr("Recommended") : "",
+                               monogram: hostMonogram(h.id)) { host = h.id }
             }
-            SetupChoiceRow(selected: pick == "other", title: tr("Another hosting company"), subtitle: tr("AWS, Hostinger, OVHcloud and more, or let a coding agent do it.")) { host = "other" }
+            SetupChoiceRow(selected: pick == "other", title: tr("Another hosting company"), subtitle: tr("AWS, Hostinger, OVHcloud and more, or let a coding agent do it."), systemImage: "ellipsis.circle") { host = "other" }
             SetupPrimaryButton(title: tr(SetupFlow.screen(.host).primary)) {
                 if pick != "other" {
                     key = ""
@@ -611,17 +645,20 @@ struct SetupWizardView: View {
                     .keyboardType(.URL)
                     .submitLabel(.go).onSubmit(joinInvite)
                     .disabled(joining)
-                    .padding(10).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
+                    .padding(12)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line))
                 Button(tr("Paste")) {
                     if let s = UIPasteboard.general.string { invite = s.trimmingCharacters(in: .whitespacesAndNewlines) }
                     joinError = nil
                 }
                 .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line))
                 .disabled(joining)
             }
-            Button { scanning = true } label: { Label(tr("Scan the QR code"), systemImage: "qrcode.viewfinder") }
-                .font(.subheadline.weight(.semibold))
-                .disabled(joining)
+            SetupSecondaryButton(title: tr("Scan the QR code"), systemImage: "qrcode.viewfinder", disabled: joining) { scanning = true }
             if let joinError { Text(joinError).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
             Text(tr("Where to find it: on a computer that already uses this server, open Settings › Environments › Add › Add computer. Or ask the person who set it up. On the server itself, {cmd} makes a new one.", ["cmd": "sudo taskdesk-join"]))
                 .font(.caption).foregroundStyle(Palette.inkFaint)

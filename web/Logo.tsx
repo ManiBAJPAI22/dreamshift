@@ -195,29 +195,32 @@ export function MascotFace({ size = 56, trackWindow = true }: { size?: number; t
       window.removeEventListener('blur', reset);
     };
   }, [trackWindow]);
+  const lightId = `mascot-light-${useId().replace(/:/g, '')}`;
   return (
     <svg ref={ref} className="mascot-face" width={size} height={size} viewBox="20 24 140 140" aria-hidden="true">
       <defs>
-        <linearGradient id="mascot-light" x1="38.4" y1="145.6" x2="141.6" y2="42.4" gradientUnits="userSpaceOnUse">
+        <linearGradient id={lightId} x1="38.4" y1="145.6" x2="141.6" y2="42.4" gradientUnits="userSpaceOnUse">
+          {/* design-lint: allow the mascot's Corona sunrise light (matches .rim-v-c in bots-parts.css) */}
           <stop offset="0.25" stopColor="#f56e1e" stopOpacity="0" />
           <stop offset="0.6" stopColor="#f56e1e" />
-          <stop offset="1" stopColor="#fdd2b6" />
+          <stop offset="1" stopColor="#ffe2c6" />
         </linearGradient>
       </defs>
-      {/* design-lint: allow the mascot is the default Bot: pastel Corona face, Corona sunrise light (matches .rim-v-c in bots-parts.css) */}
-      <circle cx="90" cy="94" r="58" fill="#fdc9a4" />
-      <circle cx="90" cy="94" r="58" fill="none" stroke="#f9a06c" strokeWidth="7.7" />
+      <circle cx="90" cy="94" r="58" fill="var(--mascot-face)" />
+      <circle cx="90" cy="94" r="58" fill="none" stroke="var(--mascot-rim)" strokeWidth="7.7" />
       <g className="mascot-light">
-        <circle cx="90" cy="94" r="59" fill="none" stroke="url(#mascot-light)" strokeWidth="13" className="mascot-glow" />
-        <circle cx="90" cy="94" r="58" fill="none" stroke="url(#mascot-light)" strokeWidth="11.8" />
+        <circle cx="90" cy="94" r="59" fill="none" stroke={`url(#${lightId})`} strokeWidth="13" className="mascot-glow" />
+        <circle cx="90" cy="94" r="58" fill="none" stroke={`url(#${lightId})`} strokeWidth="11.8" />
       </g>
       <g className="mascot-gaze">
         <g className="mascot-eyes">
+          {/* design-lint: allow dark eyes/mouth on the pastel Corona face in both themes */}
           <rect x="68.1" y="72.3" width="14.2" height="25.8" rx="7.1" fill="#18181b" />
           <rect x="97.7" y="72.3" width="14.2" height="25.8" rx="7.1" fill="#18181b" />
         </g>
       </g>
       <g className="mascot-mouth">
+        {/* design-lint: allow dark eyes/mouth on the pastel Corona face in both themes */}
         <path d="M77.1 112.6q12.9 13.4 25.8 0" stroke="#18181b" fill="none" strokeWidth="9.3" strokeLinecap="round" />
       </g>
     </svg>

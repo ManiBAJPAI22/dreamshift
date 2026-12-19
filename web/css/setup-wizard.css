@@ -101,20 +101,20 @@
 .df-icons svg { width: 16px; height: 16px; }
 .df-node.main { min-width: 132px; padding: 14px 20px; border-radius: var(--radius-lg); background: var(--surface-hover); color: var(--ink); border: 1px solid var(--line); }
 .df-node.main b { color: var(--ink); }
-.df-node.main .df-icons { width: 32px; height: 32px; padding: 0; border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-soft); }
-.df-live { position: absolute; top: -2px; right: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 28%, transparent); animation: df-pulse 2s ease-in-out infinite; }
+.df-node.main .df-icons { width: 34px; height: 34px; padding: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; }
+.df-node.main .df-icons svg.df-mark { width: 34px; height: 34px; display: block; filter: drop-shadow(0 3px 10px rgba(245, 110, 30, 0.22)); /* design-lint: allow Dreamshift mark corona shadow */ }
 .df-link { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
 .df-link small { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-muted); font-size: var(--fs-sm); white-space: nowrap; }
 .df-link small svg { width: 12px; height: 12px; }
 .df-track { position: relative; display: block; width: 100%; height: 1.5px; background: var(--line); overflow: visible; }
-.df-track i { position: absolute; top: -2.25px; left: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--live); animation: df-go 2.1s linear infinite; }
+/* design-lint: allow Dreamshift corona packet pulse (#F56E1E) */
+.df-track i { position: absolute; top: -2.25px; left: 0; width: 6px; height: 6px; border-radius: 50%; background: #f56e1e; animation: df-go 2.1s linear infinite; }
 .df-link.both .df-track i.back { animation-name: df-back; animation-delay: 1.05s; background: var(--ink-muted); }
 .df figcaption { display: flex; align-items: center; justify-content: center; gap: 5px; margin-top: 12px; color: var(--ink-muted); font-size: var(--fs-sm); }
 .df figcaption svg { width: 12px; height: 12px; }
 @keyframes df-go { from { left: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } to { left: calc(100% - 6px); opacity: 0; } }
 @keyframes df-back { from { left: calc(100% - 6px); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } to { left: 0; opacity: 0; } }
-@keyframes df-pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--live) 0%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .df-track i, .df-live { animation: none; } .df-track i { display: none; } }
+@media (prefers-reduced-motion: reduce) { .df-track i { animation: none; display: none; } }
 @media (max-width: 520px) {
   .df-row { grid-template-columns: 1fr; gap: 4px; }
   .df-link { flex-direction: row; justify-content: center; height: 30px; }

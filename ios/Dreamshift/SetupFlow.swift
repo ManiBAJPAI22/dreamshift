@@ -361,7 +361,71 @@ enum SetupFlow {
     }
 }
 
-/// The wizard's phase bar on top of every screen (web/SetupShell.tsx): each phase done (ticked), now or to come.
+/// Sticky brand + phase header at the top of the phone setup wizard, matching Desktop's SetupFrame (web/SetupShell.tsx).
+struct SetupHeaderBar: View {
+    let flow: SetupFlow.Flow
+    let ctx: SetupFlow.Ctx
+    var onBack: (() -> Void)? = nil
+    var backDisabled = false
+    var onClose: (() -> Void)? = nil
+
+    var body: some View {
+        let list = SetupFlow.phaseStates(flow, ctx)
+        let nowIndex = list.firstIndex(where: { $0.state == .now }) ?? 0
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if let onBack {
+                    Button(action: onBack) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.subheadline.weight(.semibold))
+                            Text(tr("Back")).font(.subheadline.weight(.medium))
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .padding(.vertical, 4)
+                        .padding(.trailing, 6)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(backDisabled)
+                    .opacity(backDisabled ? 0.45 : 1)
+                }
+                HStack(spacing: 7) {
+                    Image("brand-dreamshift")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityHidden(true)
+                    Text("Dreamshift") // i18n-ignore: product name
+                        .font(.system(size: 18, weight: .semibold, design: .serif))
+                        .tracking(-0.45)
+                        .foregroundStyle(Palette.ink)
+                }
+                Spacer(minLength: 8)
+                if !list.isEmpty {
+                    Text(tr("{n} of {total}", ["n": "\(nowIndex + 1)", "total": "\(list.count)"]))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Palette.inkFaint)
+                        .monospacedDigit()
+                }
+                if let onClose {
+                    Button(tr("Close"), action: onClose)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Palette.inkMuted)
+                }
+            }
+            SetupPhaseBar(flow: flow, ctx: ctx)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(Palette.bg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.line).frame(height: 1)
+        }
+    }
+}
+
+/// The wizard's phase bar on top of every screen (web/SetupShell.tsx): numbered steps, done ones ticked, active one named.
 struct SetupPhaseBar: View {
     let flow: SetupFlow.Flow
     let ctx: SetupFlow.Ctx
@@ -369,22 +433,171 @@ struct SetupPhaseBar: View {
     var body: some View {
         let list = SetupFlow.phaseStates(flow, ctx)
         HStack(spacing: 6) {
-            ForEach(list) { p in
-                VStack(alignment: .leading, spacing: 4) {
-                    Capsule()
-                        .fill(p.state == .todo ? Palette.line : Palette.ink)
-                        .frame(height: 3)
-                    HStack(spacing: 3) {
-                        if p.state == .done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
-                        Text(tr(p.label)).font(.caption2.weight(p.state == .now ? .semibold : .regular)).lineLimit(1)
-                    }
-                    .foregroundStyle(p.state == .todo ? Palette.inkFaint : Palette.ink)
+            ForEach(Array(list.enumerated()), id: \.element.id) { idx, p in
+                if idx > 0 {
+                    Rectangle()
+                        .fill(p.state == .todo ? Palette.line : Palette.inkMuted.opacity(0.45))
+                        .frame(height: 1)
+                        .frame(maxWidth: 16)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    ZStack {
+                        Circle()
+                            .fill(p.state == .now ? Palette.ink : p.state == .done ? Palette.surfaceStrong : Palette.surfaceHover)
+                            .frame(width: 20, height: 20)
+                        if p.state == .done {
+                            Image(systemName: "checkmark")
+                                .iconSize(.small, weight: .bold)
+                                .foregroundStyle(Palette.ink)
+                        } else {
+                            Text("\(idx + 1)") // i18n-ignore: step number
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(p.state == .now ? Palette.onInk : Palette.inkFaint)
+                        }
+                    }
+                    if p.state == .now {
+                        Text(tr(p.label))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.vertical, 3)
+                .padding(.leading, 3)
+                .padding(.trailing, p.state == .now ? 9 : 3)
+                .background(p.state == .now ? Palette.surfaceHover : Color.clear, in: Capsule())
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel(tr(p.label))
                 .accessibilityAddTraits(p.state == .now ? .isSelected : [])
             }
+            Spacer(minLength: 0)
         }
+    }
+}
+
+/// The Dreamshift Corona Bot + speech bubble at the top of each wizard screen (matches web/Mascot.tsx).
+struct SetupMascot: View {
+    let say: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 11) {
+            BotFaceView(face: BotGlyph.defaultFace, size: 44, state: reduceMotion ? .idle : .working)
+                .accessibilityHidden(true)
+            Text(say)
+                .font(.footnote)
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+        }
+    }
+}
+
+/// Compact architecture diagram on S1 (matches web/DataFlow.tsx): Your devices ⇄ Your server → Your AI account.
+struct SetupDataFlow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    // design-lint: allow official Dreamshift corona packet pulse (#F56E1E)
+    private static let corona = Color(hex: 0xF56E1E, dark: 0xF56E1E)
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
+                node(label: tr("Your devices")) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "laptopcomputer").iconSize(.small, weight: .medium)
+                        Image(systemName: "iphone").iconSize(.small, weight: .medium)
+                    }
+                    .foregroundStyle(Palette.ink)
+                    .frame(height: 28)
+                    .padding(.horizontal, 8)
+                    .background(Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                link(label: tr("encrypted"), locked: true)
+                VStack(spacing: 5) {
+                    Image("brand-dreamshift")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .shadow(color: Self.corona.opacity(0.24), radius: 6, y: 2)
+                    Text(tr("Your server"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+                link(label: tr("prompts only"), locked: false)
+                node(label: tr("Your AI account")) {
+                    Image(systemName: "sparkles")
+                        .iconSize(.small, weight: .medium)
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 30, height: 28)
+                        .background(Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "lock.fill").iconSize(.small)
+                Text(tr("Only you own your data")).font(.caption2)
+            }
+            .foregroundStyle(Palette.inkMuted)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+
+    private func node<Content: View>(label: String, @ViewBuilder icon: () -> Content) -> some View {
+        VStack(spacing: 5) {
+            icon()
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Palette.ink)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func link(label: String, locked: Bool) -> some View {
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Palette.line).frame(height: 1.5)
+                    if !reduceMotion {
+                        Circle()
+                            .fill(Self.corona)
+                            .frame(width: 5, height: 5)
+                            .offset(x: pulse ? max(0, geo.size.width - 5) : 0)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(height: 8)
+            HStack(spacing: 3) {
+                if locked { Image(systemName: "lock.fill").iconSize(.small) }
+                Text(label).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(Palette.inkFaint)
+        }
+        .frame(minWidth: 44, maxWidth: 68)
     }
 }
 
@@ -398,7 +611,7 @@ struct SetupPrimaryButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Text(title).font(.headline)
+                Text(title).font(.subheadline.weight(.semibold))
             }
             .frame(maxWidth: .infinity).frame(height: 48)
             .background(Palette.ink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -407,44 +620,125 @@ struct SetupPrimaryButton: View {
         }
         .buttonStyle(PressableStyle())
         .disabled(disabled || busy)
+        .opacity(disabled ? 0.45 : 1)
+    }
+}
+
+/// Outlined secondary button for calm secondary actions (Try the demo on S1, Look around first on P7).
+struct SetupSecondaryButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var brandMark = false
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if brandMark {
+                    Image("brand-dreamshift")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.footnote.weight(.semibold))
+                }
+                Text(title).font(.subheadline.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity).frame(height: 44)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(Palette.ink)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
     }
 }
 
-/// A choice card of the wizard (the desktop's TourChoice): a title, a line under it, a radio or a tick.
+/// A choice card of the wizard (the desktop's TourChoice): optional icon/monogram tile, title, subtitle, badge and crisp control.
 struct SetupChoiceRow: View {
     let selected: Bool
     let title: String
     var subtitle = ""
     var badge = ""
     var trailing = ""
+    var systemImage: String? = nil
+    var monogram: String? = nil
+    var tint: Color? = nil
     /// Several may be picked (a tick box instead of a radio).
     var multi = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 12) {
-                if multi { Checkbox(on: selected, style: .title3) } else {
-                    Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.title3).foregroundStyle(selected ? Palette.ink : Palette.inkFaint)
+            HStack(alignment: subtitle.isEmpty ? .center : .top, spacing: 12) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .iconSize(.regular, .subheadline, weight: .semibold)
+                        .foregroundStyle(selected ? Palette.ink : Palette.inkMuted)
+                        .frame(width: 34, height: 34)
+                        .background(selected ? Palette.ink.opacity(0.08) : Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else if let monogram {
+                    let c = tint ?? Palette.ink
+                    Text(monogram)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(tint != nil ? .white : Palette.ink)
+                        .frame(width: 32, height: 32)
+                        .background(tint != nil ? c : Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
+                        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
                         if !badge.isEmpty {
-                            Badge(badge, tone: .outline, size: .sm)
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(selected ? Palette.onInk : Palette.ink)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(selected ? Palette.ink : Palette.surfaceHover, in: Capsule())
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                     if !subtitle.isEmpty {
-                        Text(subtitle).font(.footnote).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
+                        Text(subtitle).font(.footnote).foregroundStyle(Palette.inkMuted).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 if !trailing.isEmpty { Text(trailing).font(.footnote.weight(.semibold)).foregroundStyle(Palette.ink) }
+                if multi {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .fill(selected ? Palette.ink : Color.clear)
+                            .frame(width: 20, height: 20)
+                            .overlay(RoundedRectangle(cornerRadius: 5.5, style: .continuous).strokeBorder(selected ? Palette.ink : Palette.line, lineWidth: 1.5))
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .iconSize(.small, weight: .bold)
+                                .foregroundStyle(Palette.onInk)
+                        }
+                    }
+                    .padding(.top, subtitle.isEmpty ? 0 : 1)
+                } else {
+                    ZStack {
+                        Circle()
+                            .strokeBorder(selected ? Palette.ink : Palette.line, lineWidth: 1.5)
+                            .frame(width: 20, height: 20)
+                        if selected {
+                            Circle()
+                                .fill(Palette.ink)
+                                .frame(width: 10, height: 10)
+                        }
+                    }
+                    .padding(.top, subtitle.isEmpty ? 0 : 1)
+                }
             }
             .padding(14)
             .raisedCard()
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? Palette.ink : Color.clear, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? Palette.ink : Palette.line.opacity(0.7), lineWidth: selected ? 1.5 : 1))
         }
         .buttonStyle(PressableStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])

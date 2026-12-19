@@ -662,5 +662,6 @@
   "Add AI usage limit": "Añadir límite de uso de IA",
   "Edit AI usage limit": "Editar límite de uso de IA",
   "No Bots match this filter.": "Ningún Bot coincide con este filtro.",
-  "New Bot": "Nuevo Bot"
+  "New Bot": "Nuevo Bot",
+  "Demo": "Demo"
 }

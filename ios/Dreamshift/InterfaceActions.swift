@@ -22,6 +22,7 @@ enum InterfaceActions {
         "list.start-now",
         "list.refresh",
         "list.mesh-notice",
+        "list.leave-demo",
         "row.read",
         "row.pin",
         "row.rename",

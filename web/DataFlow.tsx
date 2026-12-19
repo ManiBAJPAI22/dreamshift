@@ -3,7 +3,7 @@
 // picture says it (everything lives on the server; devices reach it encrypted; the AI account gets only what a task
 // sends; Dreamshift the company keeps nothing). Moving dots stop with prefers-reduced-motion (web/css/setup-wizard.css).
 import { I } from './icons.tsx';
-import { Logo } from './Logo.tsx';
+import { DreamshiftMark, Logo } from './Logo.tsx';
 import { useT } from './i18n.ts';
 
 export function DataFlow() {
@@ -28,9 +28,8 @@ export function DataFlow() {
           </small>
         </div>
         <div className="df-node main">
-          <span className="df-icons">
-            <I.server />
-            <span className="df-live" />
+          <span className="df-icons df-brand">
+            <DreamshiftMark className="df-mark" />
           </span>
           <b>{tr('Your server')}</b>
         </div>

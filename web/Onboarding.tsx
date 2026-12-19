@@ -712,7 +712,7 @@ function Ready({ first, ready, launching, onStart, onLater, onBack }: { first: s
             <span className="ready-ring" />
             <span className="ready-ring r2" />
             <span className="ready-core">
-              <I.orchestrator />
+              <MascotFace size={64} />
             </span>
           </div>
           <div className="ready-say">

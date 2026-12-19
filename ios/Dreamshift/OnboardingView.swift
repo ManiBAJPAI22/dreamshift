@@ -114,8 +114,14 @@ struct OnboardingView: View {
         ]
     }
 
+    private static let setupTopics = ["GitHub", "Your apps", "Where agents run", "Phone app", "Your preferences"] // i18n-ignore: keys of tr
+    // design-lint: allow official Dreamshift corona pulse ring (#F56E1E)
+    private static let coronaRing = Color(hex: 0xF56E1E, dark: 0xF56E1E)
+
     @State private var flow = SetupFlow.begin(SetupFlow.phoneOnServer)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var introSaid = false
+    @State private var ringPulse = false
     @State private var tour: TourState?
     @State private var busy = false
     @State private var error: String?
@@ -137,39 +143,49 @@ struct OnboardingView: View {
     @State private var installUrl: String?
     @State private var copied = false
 
+    private var mascotLine: String? {
+        switch flow.at {
+        case .hello?: return tr("Now a bit about you.")
+        case .model?: return modelReady ? tr("Your agents can think now. Nice!") : tr("Now the brain your agents think with.")
+        case .github?: return tr("Optional: GitHub lets agents file issues and code for you.")
+        default: return nil
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if tour?.cloudWelcome == true && !replay {
-                        cloudWelcome
-                    } else {
-                        SetupPhaseBar(flow: flow, ctx: Self.ctx)
-                        if tour == nil {
+            VStack(spacing: 0) {
+                if !(tour?.cloudWelcome == true && !replay) {
+                    SetupHeaderBar(
+                        flow: flow,
+                        ctx: Self.ctx,
+                        onBack: SetupFlow.canBack(flow) ? { goBack() } : nil,
+                        backDisabled: busy,
+                        onClose: replay ? { close() } : nil
+                    )
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if tour?.cloudWelcome == true && !replay {
+                            cloudWelcome
+                        } else if tour == nil {
                             if error == nil { VStack(alignment: .leading, spacing: 12) { SkeletonRows(count: 3) }.padding(.top, 24) }
                         } else {
+                            if let say = mascotLine {
+                                SetupMascot(say: say)
+                            }
                             screen
                         }
+                        if let error { Text(error).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
                     }
-                    if let error { Text(error).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
+                    .padding(20)
                 }
-                .padding(20)
+                .id(flow.atId)
             }
-            .id(flow.atId)
             .background(Palette.bg)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             // The steps swap in place (no push): the swipe from the left edge goes back like the Back button.
             .edgeSwipeBack(enabled: SetupFlow.canBack(flow) && !busy) { goBack() }
-            .toolbar {
-                if SetupFlow.canBack(flow) {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { goBack() } label: { Label(tr("Back"), systemImage: "chevron.left") }.disabled(busy)
-                    }
-                }
-                if replay {
-                    ToolbarItem(placement: .topBarTrailing) { Button(tr("Close")) { close() } }
-                }
-            }
         }
         .task { await begin() }
         .onChange(of: flow.at) { _, at in arrived(at) }
@@ -216,25 +232,42 @@ struct OnboardingView: View {
             Text(tr("First name")).font(.footnote.weight(.semibold)).foregroundStyle(Palette.inkMuted)
             TextField(tr("First name"), text: $name)
                 .textContentType(.givenName).submitLabel(.continue)
-                .padding(12).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+                .padding(12)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line))
             Text(tr("What will you use Dreamshift for? Pick one or both.")).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
-            SetupChoiceRow(selected: everyday, title: tr("Everyday work"), subtitle: tr("Email, documents, research, websites."), multi: true) { everyday.toggle() }
-            SetupChoiceRow(selected: dev, title: tr("Also for code"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › App can change it."), multi: true) { dev.toggle() }
+            SetupChoiceRow(selected: everyday, title: tr("Everyday work"), subtitle: tr("Email, documents, research, websites."), systemImage: "sparkles", multi: true) { everyday.toggle() }
+            SetupChoiceRow(selected: dev, title: tr("Also for code"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › App can change it."), systemImage: "chevron.left.forwardslash.chevron.right", multi: true) { dev.toggle() }
             SetupPrimaryButton(title: tr("Continue"), busy: busy) { Task { await sendHello() } }
+        }
+    }
+
+    private func modelMonogram(_ id: String) -> String {
+        switch id {
+        case "claude": return "C" // i18n-ignore: brand monogram
+        case "codex": return "AI" // i18n-ignore: brand monogram
+        case "antigravity": return "G" // i18n-ignore: brand monogram
+        default: return "OR" // i18n-ignore: brand monogram
         }
     }
 
     /// P2: an AI account, required on a server (no Skip).
     private var model: some View {
         let choice = Self.choices.first { $0.id == pick } ?? Self.choices[0]
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             heading(modelReady ? tr("Your AI account is connected") : tr("Connect your AI account"), nil)
             if modelReady {
                 Label(tr("Ready"), systemImage: "checkmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.live)
                 SetupPrimaryButton(title: tr("Continue"), busy: busy) { Task { await modelDone() } }
             } else {
                 ForEach(Self.choices) { c in
-                    SetupChoiceRow(selected: pick == c.id, title: c.label, subtitle: c.note) {
+                    SetupChoiceRow(
+                        selected: pick == c.id,
+                        title: c.label,
+                        subtitle: c.note,
+                        monogram: modelMonogram(c.id),
+                        tint: Palette.provider(c.id)
+                    ) {
                         pick = c.id
                         opened = nil
                     }
@@ -291,18 +324,75 @@ struct OnboardingView: View {
         .task { await githubKnown() }
     }
 
-    /// P7: the launch screen: the setup chat with the agent, or a look around first.
+    /// P7: the launch screen (matches Desktop's Ready in web/Onboarding.tsx): the Dreamshift Bot greets, the setup topics pop in, and the setup chat starts.
     private var intro: some View {
         let first = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let greeting = first.isEmpty ? tr("Hi, I’ll set up the rest with you.") : tr("Hi {name}, I’ll set up the rest with you.", ["name": first])
         return VStack(alignment: .leading, spacing: 14) {
-            Text(tr("You’re ready")).font(.footnote.weight(.semibold)).foregroundStyle(Palette.inkMuted)
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack {
+                    if !reduceMotion {
+                        Circle()
+                            .strokeBorder(Self.coronaRing.opacity(ringPulse ? 0 : 0.44), lineWidth: 1.5)
+                            .frame(width: 68, height: 68)
+                            .scaleEffect(ringPulse ? 1.55 : 0.9)
+                    }
+                    BotFaceView(face: BotGlyph.defaultFace, size: 64, state: reduceMotion ? .idle : .working)
+                        .shadow(color: Self.coronaRing.opacity(0.24), radius: 10, y: 4)
+                }
+                .frame(width: 74, height: 74)
+                .accessibilityHidden(true)
+
+                Group {
+                    if introSaid || reduceMotion {
+                        Text(greeting)
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.ink)
+                    } else {
+                        HStack(spacing: 5) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Dot(.idle)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+
+                FlowLayout(spacing: 6) {
+                    ForEach(Self.setupTopics, id: \.self) { topic in
+                        Text(tr(topic))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Palette.inkMuted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Palette.surfaceHover, in: Capsule())
+                    }
+                }
+            }
+            .padding(.bottom, 4)
+            .onAppear {
+                introSaid = reduceMotion
+                if !reduceMotion {
+                    withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) { ringPulse = true }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(900))
+                        withAnimation(.easeOut(duration: 0.25)) { introSaid = true }
+                    }
+                }
+            }
+
+            Text(tr("You’re ready").uppercased())
+                .font(.caption2.weight(.semibold))
+                .tracking(0.7)
+                .foregroundStyle(Palette.inkFaint)
             heading(first.isEmpty ? tr("Nice work. Now let’s make Dreamshift yours.") : tr("Nice work, {name}. Now let’s make Dreamshift yours.", ["name": first]),
                     tr("Finish setting up and customizing Dreamshift with your agent, in a chat: it asks what you work on and walks you through each step. Every step can be skipped."))
             SetupPrimaryButton(title: tr("Start setup with my agent"), busy: busy) { Task { await finish(then: "agent") } }
-            Button(tr("Look around first")) { Task { await finish(then: "none") } }
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Palette.inkMuted)
-                .frame(maxWidth: .infinity)
-                .disabled(busy)
+            SetupSecondaryButton(title: tr("Look around first"), disabled: busy) { Task { await finish(then: "none") } }
         }
     }
 

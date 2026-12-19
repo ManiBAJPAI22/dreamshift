@@ -141,10 +141,11 @@ struct DreamshiftApp: App {
     }
 }
 
-/// The welcome screen or the task list: it follows only whether the app is paired, not every change of the Store.
+/// The welcome screen or the task list: it follows only whether the app is paired (and in the demo), not every change of the Store.
 struct RootView: View {
     let store: Store
     @State private var paired: Bool
+    @State private var inDemo: Bool
 
     @MainActor init(store: Store) {
         self.store = store
@@ -152,15 +153,70 @@ struct RootView: View {
         // Fresh installs with no saved pairing start directly as Dreamshift without playing the v0.6.0 rebrand reveal.
         if !isPaired && !BrandIcon.isRevealedLocally { BrandIcon.isFreshInstall = true }
         _paired = State(initialValue: isPaired)
+        _inDemo = State(initialValue: store.pairing?.isDemo == true)
+    }
+
+    private var showDemoBar: Bool {
+        guard inDemo else { return false }
+        #if DEBUG
+        // Store listing screenshots (`-demoInApp 1` in scripts/ios-shots.sh) show the clean app unless `-showDemoBar 1`.
+        if UserDefaults.standard.bool(forKey: "demoInApp") && !UserDefaults.standard.bool(forKey: "showDemoBar") { return false }
+        #endif
+        return true
     }
 
     var body: some View {
         Group {
-            if paired { TaskListView().modifier(OnboardingGate(store: store)).modifier(BrandRevealGate(store: store)) } else { SetupWizardView() }
+            if paired {
+                VStack(spacing: 0) {
+                    TaskListView().modifier(OnboardingGate(store: store)).modifier(BrandRevealGate(store: store))
+                    if showDemoBar {
+                        LeaveDemoBar { store.unpair() }
+                    }
+                }
+            } else {
+                SetupWizardView()
+            }
         }
         .onReceive(store.$pairing.map { $0 != nil }.removeDuplicates()) { p in if p != paired { paired = p } }
+        .onReceive(store.$pairing.map { $0?.isDemo == true }.removeDuplicates()) { d in if d != inDemo { inDemo = d } }
         // A new server's setup that was being watched goes on (Create my server, CreateServer.swift).
         .task { PhoneSetupEngine.resumeIfWatching() }
+    }
+}
+
+/// Persistent bottom strip while "Try the demo" is active, so the person can leave the demo from any screen in one tap.
+struct LeaveDemoBar: View {
+    let onLeave: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image("brand-dreamshift")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 18, height: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                .accessibilityHidden(true)
+            Text(tr("Demo"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+            Spacer(minLength: 8)
+            Button(action: onLeave) {
+                Text(tr("Leave the demo"))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.pillBg)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.white, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Palette.pillBg.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.14)).frame(height: 0.5)
+        }
     }
 }
 
