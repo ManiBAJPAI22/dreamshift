@@ -67,6 +67,8 @@ network() {
   elif grep -q '^TASKDESK_MESH_CONTROL=' /etc/taskdesk/env 2>/dev/null; then echo mesh
   else echo none; fi
 }
+LOCKED_FILE="${TASKDESK_LOCKED_FILE:-/etc/taskdesk/harden/locked-down}"
+locked() { [ -f "$LOCKED_FILE" ]; }
 
 ssh_state() {
   if ! have ss || ! ss -Hltn 'sport = :22' 2>/dev/null | grep -q .; then
@@ -77,8 +79,9 @@ ssh_state() {
 # harden.sh leaves SSH as it was, passwords included, when no account here has a key (Dreamshift network).
 keys_only() {
   # Ubuntu 24.04 starts sshd per connection (ssh.socket): /run/sshd may be missing, and sshd -T fails without it.
+  # Pass -C connection values so Match blocks (e.g. Match LocalPort or Match Address in sshd_config.d) do not make sshd -T exit 255.
   [ -d /run/sshd ] || install -d -m 0755 /run/sshd 2>/dev/null || true
-  [ "$(sshd -T 2>/dev/null | sed -n 's/^passwordauthentication //p')" = no ]
+  [ "$(sshd -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22 2>/dev/null | sed -n 's/^passwordauthentication //p')" = no ]
 }
 hardened() { [ -f "$STATE_DIR/hardened" ] && echo 1 || echo 0; }
 revert_at() { cat "$STATE_DIR/revert-at" 2>/dev/null || echo 0; }
@@ -99,7 +102,7 @@ backup_firewall() {
   [ -d /etc/ufw ] || return 0
   rm -rf "$STATE_DIR/ufw-backup.new"
   cp -a /etc/ufw "$STATE_DIR/ufw-backup.new"
-  [ -f /etc/taskdesk/harden/locked-down ] && touch "$STATE_DIR/ufw-backup.new/.was-locked-down"
+  [ -f "$LOCKED_FILE" ] && touch "$STATE_DIR/ufw-backup.new/.was-locked-down"
   rm -rf "$STATE_DIR/ufw-backup"
   mv "$STATE_DIR/ufw-backup.new" "$STATE_DIR/ufw-backup"
   chmod 0700 "$STATE_DIR/ufw-backup"
@@ -217,7 +220,8 @@ case "$ACTION" in
         *) msg="$msg; SSH stays public with keys only and fail2ban: the Dreamshift network is not set up on this server" ;;
       esac
     elif locked; then
-      msg="$msg; SSH only over the Dreamshift network"
+      if [ "$(network)" = mesh ]; then msg="$msg; SSH only over the Dreamshift network"
+      else msg="$msg; public SSH closed"; fi
     else
       msg="$msg; SSH public with fail2ban"
     fi

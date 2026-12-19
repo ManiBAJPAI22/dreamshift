@@ -199,3 +199,103 @@ test('secure.sh apply: with SSH passwords still on, the app is not told "keys on
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('secure.sh: reports private SSH when locked-down exists without undefined command, and passes -C lport=22 to sshd -T', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-secure-locked-'));
+  try {
+    for (const f of ['secure.sh', 'secure.mjs', 'lib.sh']) fs.copyFileSync(new URL(`./server/${f}`, import.meta.url), path.join(dir, f));
+    const lockedFile = path.join(dir, 'locked-down');
+    fs.writeFileSync(lockedFile, '');
+    // Real OpenSSH exits 255 when sshd_config.d has `Match LocalPort` unless `-C ...lport=22` is passed.
+    const sshdScript = [
+      'case " $* " in',
+      '  *" -T -C "*lport=22*) echo "passwordauthentication no"; exit 0 ;;',
+      '  *) echo "\'Match LocalPort\' in configuration but \'lport\' not in connection test specification." >&2; exit 255 ;;',
+      'esac',
+    ].join('\n');
+    const fakes = {
+      'harden.sh': 'exit 0',
+      id: 'echo 0',
+      sshd: sshdScript,
+      ss: 'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=10,fd=3))\necho "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\\"sshd\\",pid=10,fd=3))"',
+      ufw: 'echo "Status: active"',
+      tailscale: 'exit 1',
+    };
+    fakes.ss = 'echo \'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=10,fd=3))\'';
+    for (const [name, body] of Object.entries(fakes)) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const res = spawnSync('bash', [path.join(dir, 'secure.sh'), 'apply'], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TASKDESK_SECURITY_DIR: dir, TASKDESK_LOCKED_FILE: lockedFile },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.doesNotMatch(res.stderr, /command not found/);
+    const st = JSON.parse(fs.readFileSync(path.join(dir, 'status.json'), 'utf8'));
+    assert.equal(st.ssh, 'private');
+    assert.match(st.message, /SSH keys only/);
+    assert.doesNotMatch(st.message, /SSH still takes passwords/);
+    assert.match(st.message, /SSH only over the Dreamshift network|public SSH closed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('harden.sh ssh_already_locked_down: keeps public 22/tcp closed only when ufw already denies incoming, 22 is closed publicly and a private SSH way in works', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const fsMod = await import('node:fs');
+  const harden = fsMod.readFileSync(new URL('./server/harden.sh', import.meta.url), 'utf8');
+  const fn = (src, name) => {
+    const m = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}$|^${name}\\(\\) \\{.*\\}$`, 'm').exec(src);
+    assert.ok(m, name);
+    return m[0];
+  };
+  const extracted = fn(harden, 'ssh_already_locked_down');
+  const check = ({ ufwOut, pubIf = 'ens3', sshd = true, keys = true, meshReady = false }) => {
+    const script = [
+      'have() { return 0; }',
+      `sshd_listening() { return ${sshd ? 0 : 1}; }`,
+      `has_ssh_keys() { return ${keys ? 0 : 1}; }`,
+      `mesh_way_in() { return ${meshReady ? 0 : 1}; }`,
+      `mesh_node_ip4() { ${meshReady ? 'echo 100.64.0.2' : 'return 1'}; }`,
+      `mesh_ssh_served() { return ${meshReady ? 0 : 1}; }`,
+      `ip() { echo "default via 192.0.2.1 dev ${pubIf} proto static"; }`,
+      'ufw() { cat <<\'UFW_EOF\'',
+      ufwOut,
+      'UFW_EOF',
+      '}',
+      extracted,
+      'if ssh_already_locked_down; then echo yes; else echo no; fi',
+    ].join('\n');
+    return execFileSync('bash', ['--norc', '-c', script], { encoding: 'utf8' }).trim();
+  };
+
+  const closedMeshOnly = [
+    'Status: active',
+    'Default: deny (incoming), allow (outgoing), deny (routed)',
+    '',
+    'To                         Action      From',
+    '--                         ------      ----',
+    '443/tcp                    ALLOW IN    Anywhere                   # Dreamshift network',
+    '3478/udp                   ALLOW IN    Anywhere',
+    '41642/udp                  ALLOW IN    Anywhere',
+  ].join('\n');
+  // Closed in ufw + Dreamshift network SSH forward up -> keep closed.
+  assert.equal(check({ ufwOut: closedMeshOnly, meshReady: true }), 'yes');
+  // Closed in ufw + NO Dreamshift network SSH and NO private ufw rule -> do not lock out (reopen 22/tcp).
+  assert.equal(check({ ufwOut: closedMeshOnly, meshReady: false }), 'no');
+  // Closed in ufw + private interface rule (e.g. wg0 or tailscale0) -> keep closed even before mesh is checked.
+  assert.equal(check({ ufwOut: `${closedMeshOnly}\nAnywhere on wg0            ALLOW IN    Anywhere`, meshReady: false }), 'yes');
+  // Closed in ufw + fixed source address rule for 22/tcp -> keep closed.
+  assert.equal(check({ ufwOut: `${closedMeshOnly}\n22/tcp                     ALLOW IN    192.0.2.10`, meshReady: false }), 'yes');
+  // Public 22/tcp open from Anywhere -> not locked down.
+  assert.equal(check({ ufwOut: `${closedMeshOnly}\n22/tcp                     ALLOW IN    Anywhere`, meshReady: true }), 'no');
+  // Public 22/tcp open on the public default-route interface -> still public, not locked down.
+  assert.equal(check({ ufwOut: `${closedMeshOnly}\n22/tcp on ens3             ALLOW IN    Anywhere`, pubIf: 'ens3', meshReady: true }), 'no');
+  // ufw inactive -> not locked down.
+  assert.equal(check({ ufwOut: 'Status: inactive', meshReady: true }), 'no');
+  // sshd not listening or no authorized_keys -> not locked down.
+  assert.equal(check({ ufwOut: closedMeshOnly, meshReady: true, sshd: false }), 'no');
+  assert.equal(check({ ufwOut: closedMeshOnly, meshReady: true, keys: false }), 'no');
+});
