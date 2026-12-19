@@ -1,6 +1,7 @@
 import BackgroundTasks
 import Combine
 import SwiftUI
+import UIKit
 
 @main
 struct DreamshiftApp: App {
@@ -168,52 +169,175 @@ struct RootView: View {
     var body: some View {
         Group {
             if paired {
-                VStack(spacing: 0) {
-                    TaskListView().modifier(OnboardingGate(store: store)).modifier(BrandRevealGate(store: store))
-                    if showDemoBar {
-                        LeaveDemoBar { store.unpair() }
-                    }
-                }
+                TaskListView().modifier(OnboardingGate(store: store)).modifier(BrandRevealGate(store: store))
             } else {
                 SetupWizardView()
             }
         }
         .onReceive(store.$pairing.map { $0 != nil }.removeDuplicates()) { p in if p != paired { paired = p } }
         .onReceive(store.$pairing.map { $0?.isDemo == true }.removeDuplicates()) { d in if d != inDemo { inDemo = d } }
+        .onChange(of: showDemoBar, initial: true) { _, shown in
+            DemoBarOverlay.shared.set(shown: shown) { store.unpair() }
+        }
         // A new server's setup that was being watched goes on (Create my server, CreateServer.swift).
         .task { PhoneSetupEngine.resumeIfWatching() }
     }
 }
 
+/// Docks `LeaveDemoBar` at the bottom of the main `UIWindow` and raises `rootViewController.additionalSafeAreaInsets.bottom`
+/// without wrapping `TaskListView()` in a SwiftUI container (keeping `UITabBarController` and `EdgeSwipeBack` hoisted).
+@MainActor
+final class DemoBarOverlay {
+    static let shared = DemoBarOverlay()
+    static let barHeight: CGFloat = 44
+
+    private var container: DemoBarContainerView?
+    private var host: UIHostingController<LeaveDemoBar>?
+    private var heightConstraint: NSLayoutConstraint?
+    private weak var insetRoot: UIViewController?
+    private var attachTask: Task<Void, Never>?
+    private var onLeave: () -> Void = {}
+
+    func set(shown: Bool, onLeave: @escaping () -> Void) {
+        self.onLeave = onLeave
+        attachTask?.cancel()
+        attachTask = nil
+        guard shown else {
+            teardown()
+            return
+        }
+        if attachNow() { return }
+        attachTask = Task { @MainActor [weak self] in
+            for _ in 0..<40 {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .milliseconds(50))
+                if self?.attachNow() == true { return }
+            }
+        }
+    }
+
+    private func attachNow() -> Bool {
+        guard let window = mainWindow(), let root = window.rootViewController else { return false }
+        if insetRoot !== root {
+            insetRoot?.additionalSafeAreaInsets.bottom = 0
+            insetRoot = root
+        }
+        if root.additionalSafeAreaInsets.bottom != Self.barHeight {
+            root.additionalSafeAreaInsets.bottom = Self.barHeight
+        }
+        let bottom = window.safeAreaInsets.bottom
+        if let container, container.window === window, let host {
+            host.rootView = LeaveDemoBar(bottomInset: bottom, onLeave: onLeave)
+            heightConstraint?.constant = Self.barHeight + bottom
+            window.bringSubviewToFront(container)
+            return true
+        }
+        detachViews()
+        let hc = UIHostingController(rootView: LeaveDemoBar(bottomInset: bottom, onLeave: onLeave))
+        hc.safeAreaRegions = []
+        hc.view.backgroundColor = .clear
+        hc.view.translatesAutoresizingMaskIntoConstraints = false
+
+        let box = DemoBarContainerView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.backgroundColor = .clear
+        box.addSubview(hc.view)
+        window.addSubview(box)
+
+        let h = box.heightAnchor.constraint(equalToConstant: Self.barHeight + bottom)
+        NSLayoutConstraint.activate([
+            box.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: window.trailingAnchor),
+            box.bottomAnchor.constraint(equalTo: window.bottomAnchor),
+            h,
+            hc.view.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            hc.view.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            hc.view.topAnchor.constraint(equalTo: box.topAnchor),
+            hc.view.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+        ])
+        box.onWindowSafeAreaChange = { [weak self] inset in
+            guard let self else { return }
+            self.heightConstraint?.constant = Self.barHeight + inset
+            self.host?.rootView = LeaveDemoBar(bottomInset: inset, onLeave: self.onLeave)
+        }
+        container = box
+        host = hc
+        heightConstraint = h
+        return true
+    }
+
+    private func mainWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows).filter { !$0.isHidden && $0.rootViewController != nil }
+        return windows.first(where: \.isKeyWindow) ?? windows.first
+    }
+
+    private func detachViews() {
+        container?.onWindowSafeAreaChange = nil
+        container?.removeFromSuperview()
+        container = nil
+        host = nil
+        heightConstraint = nil
+    }
+
+    private func teardown() {
+        detachViews()
+        insetRoot?.additionalSafeAreaInsets.bottom = 0
+        insetRoot = nil
+    }
+}
+
+private final class DemoBarContainerView: UIView {
+    var onWindowSafeAreaChange: ((CGFloat) -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let w = window { onWindowSafeAreaChange?(w.safeAreaInsets.bottom) }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if let w = window { onWindowSafeAreaChange?(w.safeAreaInsets.bottom) }
+    }
+}
+
 /// Persistent bottom strip while "Try the demo" is active, so the person can leave the demo from any screen in one tap.
 struct LeaveDemoBar: View {
+    @ObservedObject private var l10n = L10n.shared
+    var bottomInset: CGFloat = 0
     let onLeave: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image("brand-dreamshift")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 18, height: 18)
-                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                .accessibilityHidden(true)
-            Text(tr("Demo"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-            Spacer(minLength: 8)
-            Button(action: onLeave) {
-                Text(tr("Leave the demo"))
+        let _ = l10n.lang
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image("brand-dreamshift")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(tr("Demo"))
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Palette.pillBg)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.white, in: Capsule())
+                    .foregroundStyle(.white)
+                Spacer(minLength: 8)
+                Button(action: onLeave) {
+                    Text(tr("Leave the demo"))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Palette.pillBg)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.white, in: Capsule())
+                }
+                .buttonStyle(PressableStyle())
             }
-            .buttonStyle(PressableStyle())
+            .padding(.horizontal, 16)
+            .frame(height: DemoBarOverlay.barHeight)
+            if bottomInset > 0 {
+                Color.clear.frame(height: bottomInset)
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Palette.pillBg.ignoresSafeArea(edges: .bottom))
+        .background(Palette.pillBg)
         .overlay(alignment: .top) {
             Rectangle().fill(Color.white.opacity(0.14)).frame(height: 0.5)
         }
