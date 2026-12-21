@@ -50,7 +50,7 @@ test('a report ticked while an earlier flush waits on the receiver is kept, not 
     // A slow receiver: while it answers the first report, the person ticks a second card.
     const sent = await flushSiteReports(env, async () => {
       assert.equal(queueSiteReport({ site: 'second.example', how: 'datadome', exit: 'server' }, env), true);
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 500)); // allow: a slow receiver, so the second tick lands while the flush waits
       return { status: 200 };
     });
     assert.equal(sent, 1);
