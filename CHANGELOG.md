@@ -4,6 +4,31 @@ What changed for the person who uses Dreamshift (formerly Taskdesk; entries befo
 
 ## Unreleased
 
+## 0.6.4 (2026-12-22)
+
+- Shared server: a chat's Linear tile looks issues up with your own Linear key; the server's key stands in only for an admin, as in the Linear import.
+- Server restore: after a restore to `/` on a new server, the service's access to each person's home uses the service's own user id there, so it never ends up with another person.
+- With a side chat open beside the chat, the chat that does not get your shortcuts and typing fades a little, so you see at once where a key lands. A click in a chat gives it the keys.
+- The local browser fills the whole side panel again while a Side chat tab is open next to it, instead of stopping halfway with the rest of the panel black.
+- Slack: after the computer slept or the VPN dropped, the assistant connects again within minutes instead of staying silent while Settings says connected.
+
+## 0.6.3 (2026-12-20)
+
+- Bots: Back to Bots closes the open done card, so its button goes away, and Undo brings the card back.
+- Desktop dictation: French or Spanish speech is no longer switched to English after the first words.
+- A done card's next-step preview matches what the click sends; Rewind cancels an agent follow-up when its reminder leaves the chat.
+- Excel previews show custom text formats and conditional number formats right; calendar, inbox snippet, server browser and team connector catalog fixes.
+
+## 0.6.2 (2026-12-20)
+
+- Onboarding works all the way through on web, desktop, iPhone and Android: the AI account step uses the same provider catalog as Settings, Finish later asks first, and the setup checklist and demo are in German, Spanish and French.
+- Renting a server goes on at once after a failed try, explains a Hetzner IP limit and a pricier location, and a server that updates itself shows "Updating your server…" instead of connection errors.
+- One connectors catalog on every app (our setups, `server.json` files and GitHub's MCP Registry); a saved key only goes to the connector it was saved for.
+- Agent runs: one failure policy for retries, account moves and error cards; retries and limits survive a restart; coding agents (ACP) count as ready only once signed in.
+- Cards share one look, form fields are typed into the reply box, answered cards fold to one line, and the phones have native foot buttons.
+- Installers, disk image, Windows installer, dialogs and download names all say Dreamshift; the desktop app has a Start at sign-in switch.
+- Fixes: a done card's next step without a description is no longer refused; Rewind's Restore code keeps ignored files; saved cards fill each payment field with its own value; phone server switcher and second servers; Ollama context and errors; Linux keep-awake; bug reports mask more secrets; more Spanish and French.
+
 ## 0.6.1 (2026-12-19)
 
 - Security: on a server shared by several people, a member's connectors in Codex, Antigravity and ACP chats could fill `${VAR}` in their headers from the service's own environment, so the server's own keys could reach that member. Connectors now take `${VAR}` only from the environment a chat gets, a person's connectors never use the service's environment, and headers a connector's helper prints are checked and sent as they are. Update shared servers now; single-person installs were not affected.

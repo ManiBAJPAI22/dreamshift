@@ -29,7 +29,8 @@ const SUDOERS = '/etc/sudoers.d/pmset-awake';
 const TICK_MS = 60_000; // the kit drops busy markers without activity after 45 min: touch it each minute
 
 const supported = () => process.platform === 'darwin' || holderPlatform(process.platform);
-const holder = holderPlatform(process.platform) ? new Holder(process.platform) : null;
+// Linux: the holder goes through the user manager when only that may take the locks (awakehold.ts, #5764).
+const holder = holderPlatform(process.platform) ? new Holder(process.platform, undefined, undefined, undefined, () => probeLinux() === 'scope') : null;
 
 /** Count running tasks, including ones with open cards unless put in Later. */
 const working = (t: Task, now: number) => t.status !== 'archived' && viewOf(t, now) !== 'reminders' && (t.busy || t.status === 'working');

@@ -64,11 +64,13 @@ test('connect, link with a code, then only the linked account is let in', async 
   assert.equal(st.state, 'connected');
   assert.equal(st.bot, 'test_bot');
   assert.equal(st.linked, false, 'a bot nobody may write to is not linked yet');
-  // The command menu: once for everyone, once with the German texts for a German Telegram app.
+  // The command menu: once for everyone, then once in each of the app's other languages for a Telegram app in it.
   const menus = calls.filter((c) => c.method === 'setMyCommands').map((c) => [c.body.language_code ?? '', (c.body.commands as { description: string }[]).map((m) => m.description)]);
   assert.deepEqual(menus, [
     ['', ['Start a fresh chat', 'Stop what the agent does', 'What I can do']],
     ['de', ['Einen neuen Chat starten', 'Stoppen, was der Agent tut', 'Was ich kann']],
+    ['es', ['Iniciar un chat nuevo', 'Detener lo que hace el agente', 'Lo que puedo hacer']],
+    ['fr', ['Démarrer une nouvelle discussion', 'Arrêter ce que fait l’agent', 'Ce que je sais faire']],
   ]);
 
   // A stranger, and a stranger with a wrong code: ignored, nothing sent.
@@ -113,6 +115,20 @@ test('a file over 20 MB is said so, and its caption still counts', async () => {
   await until('both replies sent', () => sent(/up to 20 MB/) && sent(/fresh chat/), 3000);
 });
 
+test('an account taken off the list gets nothing more, even when it wrote last', async () => {
+  tg.setTelegramAllow(null, ['1001', '3003']);
+  queue.push(msg(3003, '/help'));
+  const toSecond = () => calls.filter((c) => c.method === 'sendMessage' && String(c.body.chat_id) === '3003').length;
+  await until('the second account got the help', () => toSecond() > 0, 3000);
+  tg.setTelegramAllow(null, ['1001']);
+  const before = toSecond();
+  await ch.say(null, 'Morning briefing', []);
+  assert.equal(toSecond(), before, 'nothing goes to the removed account');
+  // The person writes again: the chat answers there.
+  queue.push(msg(1001, '/help'));
+  await until('the person got the help', () => calls.some((c) => c.method === 'sendMessage' && String(c.body.chat_id) === '1001' && /new/i.test(String(c.body.text))), 3000);
+});
+
 test('the allowlist takes numeric ids only', () => {
   assert.throws(() => tg.setTelegramAllow(null, ['@ada']), /numbers/);
   assert.deepEqual(tg.setTelegramAllow(null, ['1001', '3003', '3003']).allow, ['1001', '3003']);
@@ -152,12 +168,17 @@ test('Disconnect drops open link codes: an old code lets nobody in on the next b
 test('Telegram HTML: formatting kept, everything else escaped', () => {
   assert.equal(tg.toTelegram('**bold** and `a<b>` & [site](https://example.com)'), '<b>bold</b> and <code>a&lt;b&gt;</code> &amp; <a href="https://example.com">site</a>');
   assert.equal(tg.toTelegram('```js\nif (a < b) {}\n```'), '<pre>if (a &lt; b) {}</pre>');
+  assert.equal(tg.toTelegram('## **Summary**'), '<b>Summary</b>');
+  assert.equal(tg.toTelegram('## __Summary__ details'), '<b>Summary details</b>');
 });
 
 test('Telegram HTML: a link whose address has brackets links the whole address', () => {
   assert.equal(tg.toTelegram('[Foo](https://en.wikipedia.org/wiki/Foo_(bar))'), '<a href="https://en.wikipedia.org/wiki/Foo_(bar)">Foo</a>');
   assert.equal(tg.toTelegram('see [docs](https://example.com/a_(b)_c) (old)'), 'see <a href="https://example.com/a_(b)_c">docs</a> (old)');
   assert.equal(tg.toTelegram('([site](https://example.com))'), '(<a href="https://example.com">site</a>)');
+  assert.equal(tg.toTelegram('![Mercury](https://en.wikipedia.org/wiki/Mercury_(planet).png)'), 'https://en.wikipedia.org/wiki/Mercury_(planet).png');
+  assert.equal(tg.toTelegram('[docs](HTTPS://example.com)'), '<a href="HTTPS://example.com">docs</a>');
+  assert.equal(tg.toTelegram('[docs](Https://example.com)'), '<a href="Https://example.com">docs</a>');
 });
 
 test('Telegram HTML: no mark rule runs inside an address, a link\'s or a bare one', () => {
@@ -168,8 +189,57 @@ test('Telegram HTML: no mark rule runs inside an address, a link\'s or a bare on
   assert.equal(tg.toTelegram('(see https://example.com/x_(y)_z)'), '(see https://example.com/x_(y)_z)');
 });
 
+test('Telegram HTML: a Markdown autolink (<https://…>, <ada@example.com>) is its address, not text in angle brackets', () => {
+  assert.equal(tg.toTelegram('Docs: <https://example.com/setup?a=1&b=2>, mail <ada@example.com>, Promise<void> stays'), 'Docs: https://example.com/setup?a=1&amp;b=2, mail ada@example.com, Promise&lt;void&gt; stays');
+  assert.equal(tg.toTelegram('<https://example.com/pkg/__init__.py>'), 'https://example.com/pkg/__init__.py');
+});
+
 test('Telegram HTML: a star with a space next to it stays a star (a glob, a product); *word* is still bold', () => {
   assert.equal(tg.toTelegram('Add *.log and *.tmp, wait 5 * 60 * 1000 ms, *done*'), 'Add *.log and *.tmp, wait 5 * 60 * 1000 ms, <b>done</b>');
+  assert.equal(tg.toTelegram('Use _ a _ and _ b _ as blanks, _word_'), 'Use _ a _ and _ b _ as blanks, <i>word</i>');
+});
+
+test('Telegram HTML: ***bold italic*** is both, with its tags in order', () => {
+  assert.equal(tg.toTelegram('***Important:*** back up first'), '<b><i>Important:</i></b> back up first');
+  assert.equal(tg.toTelegram('a ***b c*** and **d**'), 'a <b><i>b c</i></b> and <b>d</b>');
+  assert.equal(tg.toTelegram('## ***Summary***'), '<b>Summary</b>');
+  assert.equal(tg.toTelegram('one\n\n***\n\ntwo'), 'one\n\n***\n\ntwo');
+  assert.equal(tg.toTelegram('___Important:___ back up first'), '<b><i>Important:</i></b> back up first');
+  assert.equal(tg.toTelegram('## ___Summary___'), '<b>Summary</b>');
+  assert.equal(tg.toTelegram('Please read __*carefully*__ first'), 'Please read <b><i>carefully</i></b> first');
+  assert.equal(tg.toTelegram('[__*it*__](https://a.b)'), '<a href="https://a.b"><b><i>it</i></b></a>');
+  assert.equal(tg.toTelegram('Please read *__carefully__* first'), 'Please read <b><i>carefully</i></b> first');
+  assert.equal(tg.toTelegram('## *__Summary__*'), '<b>Summary</b>');
+  assert.equal(tg.toTelegram('[*__it__*](https://a.b)'), '<a href="https://a.b"><b><i>it</i></b></a>');
+  assert.equal(tg.toTelegram('Filter on author__name__icontains and a __ b __ c, __now__'), 'Filter on author__name__icontains and a __ b __ c, <b>now</b>');
+  assert.equal(tg.toTelegram('## Use author__name__icontains'), '<b>Use author__name__icontains</b>');
+});
+
+test('Telegram HTML: a Markdown escape shows its character, never a backslash or a mark', () => {
+  assert.equal(tg.toTelegram('Use \\*literal\\* stars, 5 \\* 3 and \\_\\_init\\_\\_.py'), 'Use *literal* stars, 5 * 3 and __init__.py');
+  assert.equal(tg.toTelegram('1\\. not a list, \\# not a heading, a \\<tag\\>'), '1. not a list, # not a heading, a &lt;tag&gt;');
+  assert.equal(tg.toTelegram('**bold \\* star**'), '<b>bold * star</b>');
+  // In a link's or an image's address too: the address holds the character, never a set-aside mark.
+  assert.equal(tg.toTelegram('See [docs](https://example.com/a\\_b) now'), 'See <a href="https://example.com/a_b">docs</a> now');
+  assert.equal(tg.toTelegram('![img](https://example.com/a\\_b.png)'), 'https://example.com/a_b.png');
+  assert.equal(tg.toTelegram('[x](https://example.com/a\\"b)'), '<a href="https://example.com/a&quot;b">x</a>');
+  // Code keeps its backslashes, and one before a letter is no escape (a Windows path).
+  assert.equal(tg.toTelegram('Run `a\\*b` in C:\\Users\\Jane'), 'Run <code>a\\*b</code> in C:\\Users\\Jane');
+  // An escaped backtick is that character, never the start of a code span next to a real one.
+  assert.equal(tg.toTelegram('Use \\`inline\\` and `code`'), 'Use `inline` and <code>code</code>');
+});
+
+test('Telegram HTML: _word_ is italic inside a heading, a bold and a link label too, never across a tag', () => {
+  assert.equal(tg.toTelegram('## _word_'), '<b><i>word</i></b>');
+  assert.equal(tg.toTelegram('**bold _word_**'), '<b>bold <i>word</i></b>');
+  assert.equal(tg.toTelegram('[_word_](https://example.com)'), '<a href="https://example.com"><i>word</i></a>');
+  assert.equal(tg.toTelegram('**_a ~~b_ c~~**'), '<b>_a <s>b_ c</s></b>');
+});
+
+test('Telegram HTML: ** with a space inside or between slashes stays; **word** is still bold', () => {
+  assert.equal(tg.toTelegram('a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, **done**'), 'a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, <b>done</b>');
+  assert.equal(tg.toTelegram('**/*.md and **bold**, **yes**/**no**'), '**/*.md and <b>bold</b>, <b>yes</b>/<b>no</b>');
+  assert.equal(tg.toTelegram('**/*.ts and src/**/*.ts, see **docs/**/*.md** now'), '**/*.ts and src/**/*.ts, see <b>docs/**/*.md</b> now');
 });
 
 test('Telegram HTML: a command keeps its first word, on a card and in a one-line ``` span', () => {
@@ -179,6 +249,11 @@ test('Telegram HTML: a command keeps its first word, on a card and in a one-line
   }
   assert.equal(tg.toTelegram('```npm run build```'), '<pre>npm run build</pre>');
   assert.equal(tg.toTelegram('```c++\nint x;\n```'), '<pre>int x;</pre>');
+});
+
+test('Telegram HTML: a message carrying the mark of a part set aside keeps its own text', () => {
+  assert.equal(tg.toTelegram('\u00000\u0000 and `secret`'), '0 and <code>secret</code>');
+  assert.equal(tg.toTelegram('x\u00009\u0000y'), 'x9y');
 });
 
 test('chunks: a code block cut in two stays a code block in both parts', () => {

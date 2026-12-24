@@ -300,13 +300,46 @@ fun StackDockCard(stack: ChatEvent, a: StackActions, link: ComposerLink? = null)
     fun ask(asked: StackCard, text: String, index: Int?, done: (Boolean) -> Unit) {
         val wasWaiting = Stacks.waiting(asked)
         error = null
+        // The next card shows at once, before the server answers (it may first let a small model read the text, up to
+        // 8 s; web Stack.tsx `ask`). Text on the whole card without a "?" most likely decides it (Skip with the text as
+        // its note): it shows as decided (saving) meanwhile, like a pick.
+        val whole = wasWaiting && index == null && nowShown == asked.id && asked.id !in inFlight
+        val likelyDecides = whole && !dev.taskdesk.mobile.Cards.asksSomething(text)
+        val ahead = if (likelyDecides) pending + (asked.id to Stacks.PendingPick(option = Stacks.SKIP, label = tr("Instructions only"), note = text, skip = null, rev = asked.rev, at = System.currentTimeMillis().toDouble())) else pending
+        val next0 = if (whole) Stacks.next(Stacks.applyPendingPicks(rawCards, ahead), emptyList(), asked.id) else null
+        val moved = whole && (likelyDecides || (next0 != null && next0 != asked.id))
+        if (moved) {
+            if (likelyDecides) {
+                pending = ahead
+                inFlight = inFlight + asked.id
+            }
+            info = if (likelyDecides) null else asked.id to tr("The agent’s reply will appear on the card.")
+            advanceTo(next0)
+        }
         a.ask(stack, asked, text, index) { ok, err, decided ->
+            if (likelyDecides) {
+                inFlight = inFlight - asked.id
+                pending = pending - asked.id
+            }
             if (!ok) {
-                if (nowShown == asked.id) error = err ?: tr("Did not go through.")
+                if (moved) {
+                    // Back to the card, and the reply box points at it again: the caller puts the text back there.
+                    info = null
+                    at = asked.id
+                    link?.set(CardTarget(tr("Question or instructions · {card}", "card" to asked.id), "${stack.id}:${asked.id}") { t, d -> ask(asked, t, null, d) })
+                }
+                if (moved || nowShown == asked.id) error = err ?: tr("Did not go through.")
                 done(false)
                 return@ask
             }
             done(true)
+            if (moved) {
+                if (decided && info?.first == asked.id) info = null
+                if (decided) a.toast(tr("Decided {card}: {label}", "card" to asked.id, "label" to tr("Instructions only"))) { takeBack(nowCards.firstOrNull { it.id == asked.id } ?: asked) }
+                // A question after all: the card waits again and gets the agent's answer.
+                else if (likelyDecides) info = asked.id to tr("The agent’s reply will appear on the card.")
+                return@ask
+            }
             if (decided) {
                 a.toast(tr("Decided {card}: {label}", "card" to asked.id, "label" to tr("Instructions only"))) { takeBack(nowCards.firstOrNull { it.id == asked.id } ?: asked) }
                 info = null
@@ -539,17 +572,10 @@ private fun StackFoot(
 ) {
     val p = LocalPalette.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(
-                onClick = onTarget,
-                modifier = if (targetHere) Modifier.border(1.dp, p.ink, RoundedCornerShape(50)) else Modifier,
-            ) {
-                Text(if (monitorMode) tr("Question on the stack") else tr("Question or instructions"))
-            }
-            if (!monitorMode && waits) OutlinedButton(onClick = onSkip, enabled = !busy) { Text(tr("Skip")) }
-            if (undo != null) OutlinedButton(onClick = onUndo, enabled = undoEnabled) {
-                Text(if (undo == "undo") tr("Change answer") else tr("Ask to undo"))
-            }
+        CardFootRow {
+            CardButton(if (monitorMode) tr("Question on the stack") else tr("Question or instructions"), onTarget, picked = targetHere)
+            if (!monitorMode && waits) CardButton(tr("Skip"), onSkip, enabled = !busy)
+            if (undo != null) CardButton(if (undo == "undo") tr("Change answer") else tr("Ask to undo"), onUndo, enabled = undoEnabled)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
             IconButton(onClick = { onNavigate(-1) }, modifier = Modifier.size(36.dp)) { // design-lint: allow 36 dp arrows beside the tiles, the same size on every app

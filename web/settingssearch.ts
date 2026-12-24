@@ -191,7 +191,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "care", label: "Offer a report when Dreamshift hits an error", group: "Advanced", words: "error crash automatic report" }, // i18n-ignore
   // Models (accounts)
   { section: "accounts", label: "AI providers", words: "models providers accounts page", find: "AI providers" }, // i18n-ignore
-  { section: "accounts", label: "Add provider", words: "add provider model api key agent acp coding agent sign in login wizard add a provider", find: "Add provider" }, // i18n-ignore
+  { section: "accounts", label: "Add provider", words: "add provider model api key agent acp AI agent sign in login wizard add a provider", find: "Add provider" }, // i18n-ignore
   { section: "accounts", label: "Preferred AI model", words: "new tasks use default model opus sonnet haiku fable choose model" }, // i18n-ignore
   { section: "accounts", label: "Automatic choice prefers", words: "automatic leans to automatic auto routing cheaper faster quality" }, // i18n-ignore
   { section: "accounts", label: "Priority of usage", words: "subscriptions api keys providers equal ask first approval automatic switch order next one most room left usage fallback limit runs out claude chatgpt codex google antigravity grok supergrok xai" }, // i18n-ignore
@@ -239,7 +239,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "logins", label: "Connected", words: "connected connectors working list", only: ["mp"] }, // i18n-ignore
   { section: "logins", label: "Keys and tokens", group: "Connected", words: "keys tokens open keys api key secrets", only: ["mp"] }, // i18n-ignore
   { section: "logins", label: "Connect a service", words: "add connect service catalog popular search", only: ["mp"] }, // i18n-ignore
-  { section: "logins", label: "Featured", group: "Connect a service", words: "featured popular suggested tiles", only: ["mp"] }, // i18n-ignore
+  { section: "logins", label: "Popular", group: "Connect a service", words: "popular most used featured suggested", only: ["mp"] }, // i18n-ignore
   { section: "logins", label: "Paste an address or a manifest", group: "Connect a service", words: "add a connector url address mcp manifest paste own server integration", find: "Paste an address or a manifest", only: ["mp"] }, // i18n-ignore
   { section: "logins", label: "Official MCP Registry", group: "Connect a service", words: "registry mcp official github search results source no guarantee", only: ["mp"] }, // i18n-ignore
   { section: "logins", label: "Browser logins", group: "Connectors", words: "oauth sign in again login broken", only: ["mp"] }, // i18n-ignore
@@ -253,7 +253,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "folders", label: "Per folder", words: "connectors per folder project", only: ["mp"] }, // i18n-ignore
   { section: "connectors", label: "Per folder", group: "Connectors per folder", words: "connectors per folder project", only: ["single"] }, // i18n-ignore
   { section: "connectors", label: "Connect a service", words: "add connect service catalog search registry mcp", only: ["single"] }, // i18n-ignore
-  { section: "connectors", label: "Featured", group: "Connect a service", words: "featured popular suggested tiles", only: ["single"] }, // i18n-ignore
+  { section: "connectors", label: "Popular", group: "Connect a service", words: "popular most used featured suggested", only: ["single"] }, // i18n-ignore
   { section: "connectors", label: "Paste an address or a manifest", group: "Connect a service", words: "add a connector url address mcp manifest paste own server integration", find: "Paste an address or a manifest", only: ["single"] }, // i18n-ignore
   { section: "connectors", label: "Official MCP Registry", group: "Connect a service", words: "registry mcp official github search results source no guarantee", only: ["single"] }, // i18n-ignore
   // GitHub: the GitHub row's detail inside Connectors (the sign-in and its GitHub App)

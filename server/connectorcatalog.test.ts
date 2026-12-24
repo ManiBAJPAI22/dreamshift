@@ -1,4 +1,4 @@
-// The connector catalog (connectorcatalog.ts): sources, popularity, filters, facets, order, featured and pages; the
+// The connector catalog (connectorcatalog.ts): sources, popularity, filters, facets, order, the short list (topRows) and pages; the
 // MCP Registry index (connectorindex.ts), GitHub's list (connectorgithub.ts) and the popularity data
 // (connectorpopularity.ts) with an injected fetch (no network in tests); the icon route's refusals (connectoricons.ts).
 import { test } from 'node:test';
@@ -15,16 +15,16 @@ import type { IconDeps, IconResponse } from './connectoricons.ts';
 
 // The icon cache lives in the data folder: a folder of this test's own, never the person's.
 process.env.TASKDESK_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'td-catalog-data-'));
-const { catalogPage, catalogRows } = await import('./connectorcatalog.ts');
+const { catalogPage, catalogRows, topRows } = await import('./connectorcatalog.ts');
 const { ConnectorIndex } = await import('./connectorindex.ts');
 const { GithubList, githubEntry } = await import('./connectorgithub.ts');
-const { PopularityData, popularityOf, rankOf, reachScore, readRanks, trustedDomain, usageScore } = await import('./connectorpopularity.ts');
+const { LOW_USAGE_REACH, PopularityData, lowUsage, oneReachPerDomain, popularityOf, rankOf, reachScore, readRanks, trustedDomain, usageScore } = await import('./connectorpopularity.ts');
 const { fetchIcon, iconHash, iconPath, privateAddress, resetIcons, serveIcon } = await import('./connectoricons.ts');
 
 const kit: KitEntry[] = [
   // A setup that replaces the registry's same server (same address): the registry entry is left out.
   { id: 'linear', title: 'Linear', about: 'Issues', icon: 'linear.svg', category: 'tasks', registryName: 'dev.dreamshift/linear', serviceDomain: 'linear.app', server: { transport: 'http', url: 'https://mcp.linear.app/mcp' }, auth: { kind: 'key' }, setup: { why: 'key-guide', reason: 'r' }, source: 'dreamshift', connected: ['linear', 'linear-work'] },
-  { id: 'google', title: 'Google Workspace', about: 'Mail', icon: 'google.svg', category: 'work', registryName: 'dev.dreamshift/google', serviceDomain: 'google.com', repository: 'https://github.com/someone/google-mcp', server: { transport: 'stdio', package: { type: 'pypi', name: 'workspace-mcp', version: '2.7.0' } }, auth: { kind: 'account', provider: 'google' }, accounts: true, setup: { why: 'account' }, source: 'dreamshift', connected: [] },
+  { id: 'google', title: 'Google Workspace', about: 'Mail', icon: 'google.svg', category: 'work', registryName: 'dev.dreamshift/google', serviceDomain: 'google.com', repository: 'https://github.com/someone/google-mcp', server: { transport: 'stdio', package: { type: 'pypi', name: 'workspace-mcp', version: '2.7.0' } }, auth: { kind: 'account', provider: 'google' }, setup: { why: 'account' }, source: 'dreamshift', connected: [] },
   { id: 'cua', title: 'Computer', about: 'This computer', category: 'auto', registryName: 'dev.dreamshift/cua', server: { transport: 'stdio', command: 'cua-driver' }, auth: { kind: 'none' }, setup: { why: 'this-computer' }, source: 'dreamshift' },
   // A team file naming a registry entry it replaces.
   { id: 'crm', title: 'Team CRM', about: 'Customers', category: 'sales', registryName: 'com.example/crm', websiteUrl: 'https://crm.example.com', server: { transport: 'http', url: 'https://crm.example.com/mcp' }, auth: { kind: 'key', keys: [{ name: 'CRM_KEY' }] }, source: 'team' },
@@ -66,11 +66,10 @@ const pop: PopularityLookup = {
   downloads: (k) => ({ 'pypi:workspace-mcp': 297_000 })[k] ?? null,
   stars: () => null,
 };
-const FEATURED = ['google', 'app.linear/linear', 'com.zeta/zeta', 'nothing/here', 'google', 'com.example/crm'];
 
 test('the default page: connected, then setups, team and GitHub entries by popularity; no registry-only', () => {
   const c = catalogRows({ kit, registry, github, pop });
-  const p = catalogPage(c, {}, false, FEATURED);
+  const p = catalogPage(c, {}, false);
   assert.deepEqual(
     p.entries.map((e) => e.id),
     // linear is connected; google (google.com, rank 1) and alpha (25k stars) lead the rest; team crm and cua have 0.
@@ -81,12 +80,7 @@ test('the default page: connected, then setups, team and GitHub entries by popul
   // Every source is counted, also the registry-only ones left out by default (zeta, the relay).
   assert.deepEqual(p.facets.source, { dreamshift: 3, team: 1, github: 2, registry: 3 });
   assert.deepEqual(p.facets.kind, { key: 2, account: 1, none: 3 });
-  // featured.json's order; the registry name a setup replaces is the setup; a missing item and a repeat are skipped;
-  // a registry-only item stays (it was picked).
-  assert.deepEqual(
-    p.featured.map((e) => e.id),
-    ['google', 'linear', 'com.zeta/zeta', 'crm'],
-  );
+  assert.ok(!('featured' in p), 'no Featured row: the list itself is in popularity order');
   const linear = p.entries[0];
   assert.deepEqual(linear.connected, ['linear', 'linear-work']);
   assert.equal(linear.icon, '/connectors/linear.svg');
@@ -97,7 +91,7 @@ test('the default page: connected, then setups, team and GitHub entries by popul
   const google = p.entries[1];
   assert.equal(google.stars, 3678, 'by its repository');
   assert.equal(google.downloads, 297_000);
-  assert.equal(google.popularity, 1, 'google.com is rank 1');
+  assert.equal(google.popularity, 0.937, 'google.com is rank 1: 0.8 × 1 + 0.2 × its usage');
   assert.deepEqual(google.runs, { where: 'local', package: 'pypi workspace-mcp@2.7.0' });
   assert.equal(google.title, 'Google Workspace', 'a setup keeps its title');
   const a = p.entries[2];
@@ -109,7 +103,7 @@ test('the default page: connected, then setups, team and GitHub entries by popul
   const notes = p.entries[3];
   assert.equal(notes.title, 'Notes Pro', "GitHub's display name");
   assert.match(String(notes.icon), /^\/connector-icons\/[0-9a-f]{64}\.png$/, 'the owner avatar when it has no icon');
-  assert.equal(notes.popularity, 0.379, 'io.github.* never counts as a domain: only its stars');
+  assert.equal(notes.popularity, 0.076, 'io.github.* never counts as a domain: only its stars, at 20 %');
   assert.deepEqual(p.entries[4].runs, { where: 'local', package: 'command cua-driver' });
   for (const e of p.entries) for (const k of ['trust', 'note', 'featured', 'vendor']) assert.ok(!(k in e), `${e.id} has no ${k}`);
   assert.ok(!c.rows.some((r) => r.e.title === 'Linear (registry)' || r.e.title === 'CRM (registry)' || r.e.id === 'com.example/docker-only'));
@@ -117,17 +111,13 @@ test('the default page: connected, then setups, team and GitHub entries by popul
 
 test('filters: source=registry shows registry-only entries; kind and category narrow; facets count the other filters', () => {
   const c = catalogRows({ kit, registry, github, pop });
-  const r = catalogPage(c, { source: 'registry' }, false, FEATURED);
+  const r = catalogPage(c, { source: 'registry' }, false);
   // zeta's namespace is verified: zeta.com's reach puts it first.
   assert.deepEqual(
     r.entries.map((e) => e.id),
     ['com.zeta/zeta', 'com.relay/everything', 'io.github.copycat/linear'],
   );
   assert.equal(r.entries[2].stars, null, "never the stars of another server's GitHub entry");
-  assert.deepEqual(
-    r.featured.map((e) => e.id),
-    ['com.zeta/zeta'],
-  );
   assert.deepEqual(r.facets.kind, { none: 2, oauth: 1 });
   const key = catalogPage(c, { kind: 'key' }, false);
   assert.deepEqual(
@@ -137,45 +127,38 @@ test('filters: source=registry shows registry-only entries; kind and category na
   // The kind facet ignores the kind filter itself (the other kinds stay pickable); source counts within the kind.
   assert.deepEqual(key.facets.kind, { key: 2, account: 1, none: 3 });
   assert.deepEqual(key.facets.source, { dreamshift: 1, team: 1, github: 0, registry: 0 });
-  const sales = catalogPage(c, { category: 'sales' }, false, FEATURED);
+  const sales = catalogPage(c, { category: 'sales' }, false);
   assert.deepEqual(
     sales.entries.map((e) => e.id),
     ['crm'],
   );
-  assert.deepEqual(
-    sales.featured.map((e) => e.id),
-    ['crm'],
-  );
 });
 
-test('search: best match first, registry-only entries found but after the others, no featured row', () => {
+test('search: best match first, registry-only entries found but after the others', () => {
   const c = catalogRows({ kit, registry, github, pop });
   assert.deepEqual(
     catalogPage(c, { q: 'notes' }, false).entries.map((e) => e.id),
     ['io.github.someone/notes'],
   );
-  const e = catalogPage(c, { q: 'e' }, false, FEATURED);
+  const e = catalogPage(c, { q: 'e' }, false);
   const outside = e.entries.map((x) => x.source === 'registry');
   assert.ok(outside.includes(true) && outside.includes(false), JSON.stringify(e.entries.map((x) => x.id)));
   assert.equal(outside.indexOf(true), outside.lastIndexOf(false) + 1);
-  assert.deepEqual(e.featured, []);
   assert.equal(catalogPage(c, { q: 'goo' }, false).entries[0].id, 'google');
 });
 
-test('pages of 50 with a cursor; featured only on the first page', () => {
+test('pages of 50 with a cursor', () => {
   const many = Array.from({ length: 120 }, (_, i) => reg(`com.example/s${String(i).padStart(3, '0')}`, { title: `Server ${String(i).padStart(3, '0')}` }));
   const gh = many.map((m, i) => ({ name: m.registryName!, stars: 1000 - i, org: false, urls: [], packages: [] }));
   const c = catalogRows({ kit, registry: many, github: gh });
-  const first = catalogPage(c, {}, true, ['google', 'com.example/s005']);
+  const first = catalogPage(c, {}, true);
   assert.equal(first.total, 124);
   assert.equal(first.entries.length, 50);
   assert.equal(first.next, '50');
   assert.equal(first.indexing, true);
-  assert.equal(first.featured.length, 2);
-  const second = catalogPage(c, { cursor: '50' }, true, ['google']);
+  const second = catalogPage(c, { cursor: '50' }, true);
   // connected linear, then 49 by stars (s000…s048), then s049 starts the second page.
   assert.equal(second.entries[0].id, 'com.example/s049');
-  assert.deepEqual(second.featured, []);
   const last = catalogPage(c, { cursor: '100' }, true);
   assert.equal(last.entries.length, 24);
   assert.equal(last.next, null);
@@ -224,7 +207,7 @@ test('registry entries are connected through the registry name or the address th
   assert.equal(p.total, 2);
 });
 
-test('popularity: usage from stars or downloads, reach from a trusted domain; the larger wins', () => {
+test('popularity: reach from a trusted domain counts 80 %, usage from stars or downloads 20 %', () => {
   assert.equal(usageScore(0, 0), 0);
   assert.equal(usageScore(35_389, null), 0.827);
   assert.equal(usageScore(null, 13_400_000), 0.891);
@@ -235,11 +218,24 @@ test('popularity: usage from stars or downloads, reach from a trusted domain; th
   assert.equal(reachScore(100_000), 0);
   assert.equal(reachScore(100_001), 0);
   assert.equal(reachScore(null), 0);
-  assert.deepEqual(popularityOf({ stars: 1932, downloads: 286_000, domain: 'slack.com', rank: 290 }), { stars: 1932, downloads: 286_000, domain: 'slack.com', rank: 290, usage: 0.682, reach: 0.508, popularity: 0.682 });
-  const ranks = (d: string) => ({ 'figma.com': 861, 'chrome.com': 900, 'vercel.app': 555, 'co.uk': 3 })[d] ?? null;
+  assert.deepEqual(popularityOf({ stars: 1932, downloads: 286_000, domain: 'slack.com', rank: 290 }), { stars: 1932, downloads: 286_000, domain: 'slack.com', rank: 290, usage: 0.682, reach: 0.508, popularity: 0.543 });
+  // A developer tool with 80,000 stars and no service behind it ranks after an office service with modest MCP usage.
+  assert.ok(popularityOf({ stars: 80_000 }).popularity < popularityOf({ stars: 4_700, domain: 'notion.com', rank: 1066 }).popularity);
+  // A barely used server keeps half its service's reach; unknown numbers (a vendor's hosted server) keep it all.
+  assert.equal(LOW_USAGE_REACH, 0.5);
+  assert.equal(lowUsage(40, 2_000), true);
+  assert.equal(lowUsage(99, null), true);
+  assert.equal(lowUsage(100, 0), false);
+  assert.equal(lowUsage(3, 10_000), false);
+  assert.equal(lowUsage(null, null), false);
+  assert.deepEqual(popularityOf({ stars: 12, domain: 'wix.com', rank: 30 }), { stars: 12, domain: 'wix.com', rank: 30, downloads: null, usage: 0.203, reach: 0.353, popularity: 0.323 });
+  assert.equal(popularityOf({ domain: 'zoom.us', rank: 30 }).reach, reachScore(30), 'no own numbers: full reach');
+  assert.ok(popularityOf({ stars: 12, domain: 'wix.com', rank: 30 }).popularity < popularityOf({ stars: 4_700, domain: 'notion.com', rank: 1066 }).popularity);
+  const ranks = (d: string) => ({ 'figma.com': 861, 'chrome.com': 900, 'vercel.app': 555, 'co.uk': 3, 'someone.vercel.app': 10, 'sub.someone.workers.dev': 5 })[d] ?? null;
   assert.deepEqual(rankOf('mcp.figma.com', ranks), { domain: 'figma.com', rank: 861 });
   assert.deepEqual(rankOf('developer.chrome.com', ranks), { domain: 'chrome.com', rank: 900 });
   assert.equal(rankOf('someone.vercel.app', ranks), null, 'a shared host is nobody’s reach');
+  assert.equal(rankOf('sub.someone.workers.dev', ranks), null, 'not even when the customer name itself has a rank');
   assert.equal(rankOf('shop.example.co.uk', ranks), null);
   assert.equal(trustedDomain({ source: 'registry', registryName: 'com.figma.mcp/mcp' }), 'mcp.figma.com');
   assert.equal(trustedDomain({ source: 'github', registryName: 'io.github.figma/mcp' }), null, 'never io.github.*');
@@ -249,17 +245,17 @@ test('popularity: usage from stars or downloads, reach from a trusted domain; th
   assert.equal(trustedDomain({ source: 'team', websiteUrl: 'https://crm.example.com/x' }), 'crm.example.com');
 });
 
-test('featured: the first 10 items that can run here; a setup for another computer is skipped and the next one comes up', () => {
+test('topRows: the most popular entries that can run here, never registry-only; a setup for another computer is skipped', () => {
   const setup = (id: string, o: Partial<KitEntry> = {}): KitEntry => ({ id, title: id, registryName: `dev.dreamshift/${id}`, source: 'dreamshift', auth: { kind: 'none' }, ...o });
-  const many = Array.from({ length: 11 }, (_, i) => setup(`s${i + 1}`));
-  const macOnly = setup('mac-only', { thisMachine: true, platforms: ['darwin'], server: { transport: 'stdio', command: 'mac-only' } });
-  const items = ['mac-only', ...many.map((m) => m.id), 'com.example/docker-only'];
-  const on = (platform: string) => catalogPage(catalogRows({ kit: [macOnly, ...many], registry: [reg('com.example/docker-only', { unsupported: 'oci' })], platform }), {}, false, items).featured.map((e) => e.id);
-  assert.deepEqual(on('linux'), ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10']);
-  assert.deepEqual(on('darwin'), ['mac-only', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']);
-  // The main list keeps it (only featured leaves it out).
-  const c = catalogRows({ kit: [macOnly, ...many], registry: [], platform: 'linux' });
-  assert.ok(catalogPage(c, {}, false, items).entries.some((e) => e.id === 'mac-only'));
+  const many = Array.from({ length: 11 }, (_, i) => setup(`s${String(i + 1).padStart(2, '0')}`));
+  const macOnly = setup('mac-only', { thisMachine: true, platforms: ['darwin'], server: { transport: 'stdio', command: 'mac-only' }, serviceDomain: 'google.com' });
+  const rows = (platform: string) => catalogRows({ kit: [macOnly, ...many], registry: [reg('com.zeta/zeta'), reg('com.example/docker-only', { unsupported: 'oci' })], pop, platform });
+  const on = (platform: string) => topRows(rows(platform), 10).map((r) => r.e.id);
+  assert.deepEqual(on('linux'), ['s01', 's02', 's03', 's04', 's05', 's06', 's07', 's08', 's09', 's10']);
+  assert.deepEqual(on('darwin'), ['mac-only', 's01', 's02', 's03', 's04', 's05', 's06', 's07', 's08', 's09']);
+  assert.ok(!on('darwin').includes('com.zeta/zeta'), 'registry-only entries stay out, even with reach');
+  // The main list keeps it (only the short list leaves it out).
+  assert.ok(catalogPage(rows('linux'), {}, false).entries.some((e) => e.id === 'mac-only'));
 });
 
 test('one reach per domain: only the most used entry of a service keeps it, a setup on a tie; the others rank by usage', () => {
@@ -276,14 +272,21 @@ test('one reach per domain: only the most used entry of a service keeps it, a se
   });
   const p = (item: string) => c.find(item)!.parts;
   // Maps is used more than the Google setup (25,000 stars against 297,000 downloads a month): it keeps google.com's reach.
-  assert.deepEqual([p('com.google/maps').reach, p('com.google/maps').popularity], [1, 1]);
-  assert.deepEqual([p('google').reach, p('google').popularity], [0, p('google').usage]);
+  assert.deepEqual([p('com.google/maps').reach, p('com.google/maps').popularity], [1, 0.96]);
+  assert.deepEqual([p('google').reach, p('google').popularity], [0, 0.137]);
   assert.equal(p('google').usage, 0.684);
   assert.deepEqual([p('com.google/sheets').reach, p('com.google/other').popularity], [0, 0]);
   assert.equal(p('com.google/maps').rank, 1, 'the rank itself stays visible');
   // A tie (no usage on either side): the setup keeps it.
   assert.ok(p('zeta-setup').reach > 0 && p('com.zeta/zeta').reach === 0);
-  assert.equal(c.find('zeta-setup')!.e.popularity, p('zeta-setup').reach);
+  assert.equal(c.find('zeta-setup')!.e.popularity, Math.round(p('zeta-setup').reach * 800) / 1000);
+});
+
+test('one reach per domain: a hosted server with no numbers keeps its whole reach before a barely used server with half', () => {
+  const hosted = popularityOf({ domain: 'example.com', rank: 300 });
+  const barely = popularityOf({ stars: 20, downloads: 300, domain: 'example.com', rank: 300 });
+  // The barely used one is used more (0.31 against 0), but keeps only half the reach: the hosted one is more popular.
+  assert.deepEqual(oneReachPerDomain([{ parts: hosted }, { parts: barely, prefer: 1 }]).map((x) => [x.reach, x.popularity]), [[0.505, 0.404], [0, 0.062]]);
 });
 
 const MAJESTIC = 'https://downloads.majestic.com/majestic_million.csv';
@@ -344,8 +347,13 @@ test('popularity data: the Majestic Million weekly (top 100k, streamed, asked wi
     return new Response('no', { status: 404 });
   }) as typeof fetch;
   const d = new PopularityData({ dir, fetch: f, now: () => now, sleep: async () => {} });
+  await d.load();
+  assert.equal(d.hasRanks(), false);
+  assert.equal(d.ranksPending(), true, 'a fresh install: the ranks are on their way (the setup brief waits for them)');
   d.ensure({ packages: ['npm:slack-mcp-server', 'npm:@hubspot/mcp-server', 'pypi:workspace-mcp'], repos: ['someone/google-mcp'] });
   await d.refresh();
+  assert.equal(d.hasRanks(), true);
+  assert.equal(d.ranksPending(), false);
   assert.equal(d.rank('google.com'), 1);
   assert.equal(d.rank('slack.com'), 290);
   assert.equal(d.rank('site100000.example'), 100_000);
@@ -363,7 +371,8 @@ test('popularity data: the Majestic Million weekly (top 100k, streamed, asked wi
   assert.equal(again.rank('slack.com'), 290);
   assert.equal(again.downloads('pypi:workspace-mcp'), 297_000);
   assert.equal(again.rank('site100000.example'), 100_000);
-  assert.equal(fs.readFileSync(path.join(dir, 'connector-domain-ranks.txt'), 'utf8').split('\n')[0], 'google.com');
+  // rank,domain: a restart reads the same ranks back (a domain per line alone would give its position).
+  assert.equal(fs.readFileSync(path.join(dir, 'connector-domain-ranks.txt'), 'utf8').split('\n')[0], '1,google.com');
   // A day later the counts are due, the domain ranks only after a week.
   now += 25 * 60 * 60_000;
   asked.length = 0;
@@ -382,6 +391,7 @@ test('popularity data: the Majestic Million weekly (top 100k, streamed, asked wi
   const none = new PopularityData({ dir: path.join(dir, 'none') });
   none.ensure({ packages: ['npm:x'] });
   assert.equal(none.due(), false);
+  assert.equal(none.ranksPending(), false, 'off the network nothing is on its way: picksReady never waits');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -418,7 +428,10 @@ test('GitHub list: v0.1 pages (server.json, GitHub facts in _meta) kept small (n
   }) as typeof fetch;
   const file = path.join(dir, 'connector-github.json');
   const g = new GithubList({ file, fetch: f, now: () => now });
+  await g.load();
+  assert.equal(g.pending(), true, 'a fresh install: the list is on its way');
   await g.refresh();
+  assert.equal(g.pending(), false);
   assert.equal(asked[0].pathname, '/v0.1/servers');
   assert.equal(asked[1].searchParams.get('cursor'), 'n1');
   assert.deepEqual(g.entries()[0], { name: 'io.github.a/one', displayName: 'Nice', stars: 10, org: true, pushedAt: '2026-11-30T00:00:00Z', avatar: 'https://avatars.githubusercontent.com/u/9?v=4', repo: 'a/one', urls: ['https://io-github-a-one.example.com/mcp'], packages: ['npm:@x/y', 'pypi:some-tool'] });
@@ -432,25 +445,11 @@ test('GitHub list: v0.1 pages (server.json, GitHub facts in _meta) kept small (n
   const again = new GithubList({ file, network: false });
   await again.load();
   assert.equal(again.entries().length, 2);
+  assert.equal(new GithubList({ file: path.join(dir, 'none.json'), network: false }).pending(), false, 'off the network: never pending');
   assert.equal(again.info().bytes, g.info().bytes);
   // GitHub's older v0 shape still reads the same.
   assert.deepEqual(githubEntry({ server: { name: 'x/y', packages: [{ name: 'z', runtime_hint: 'npx' }] }, 'x-github': { stargazer_count: 3, name_with_owner: 'X/Y' } }), { name: 'x/y', stars: 3, org: false, repo: 'x/y', urls: [], packages: ['npm:z'] });
   fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('kit/featured.json resolves: every item is a setup or a registry name, no repeats', () => {
-  const j = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'kit', 'featured.json'), 'utf8'));
-  assert.ok(Array.isArray(j.featured) && j.featured.length);
-  // Our real setups resolve by id; a registry name by its row (here a stand-in for each).
-  const setups = fs.readdirSync(path.join(import.meta.dirname, '..', 'kit', 'connectors')).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, ''));
-  const items: string[] = j.featured;
-  const c = catalogRows({
-    kit: setups.map((id) => ({ id, title: id, registryName: `dev.dreamshift/${id}`, source: 'dreamshift', auth: { kind: 'none' } })),
-    registry: items.filter((x) => x.includes('/')).map((x) => reg(x)),
-  });
-  for (const item of items) assert.ok(c.find(item), `${item} resolves`);
-  const p = catalogPage(c, {}, false, items);
-  assert.equal(p.featured.length, Math.min(items.length, 10));
 });
 
 // --- The index ---------------------------------------------------------------------------------------------------
@@ -535,6 +534,18 @@ test('index: a full fetch over pages, saved compact, read back; then only what c
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('index: a malformed page keeps the last index', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-index-'));
+  const file = path.join(dir, 'connector-index.json');
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  await new ConnectorIndex({ file, fetch: (async () => Response.json({ servers: [item('com.a/one')] })) as typeof fetch, convert, now: () => now }).refresh();
+  // A week later the full fetch gets an answer with no servers array: the last index stays.
+  const bad = new ConnectorIndex({ file, fetch: (async () => Response.json({ error: 'temporarily unavailable' })) as typeof fetch, convert, now: () => now + 7 * 24 * 60 * 60_000 });
+  await assert.rejects(bad.refresh(), /list of servers/);
+  assert.deepEqual(bad.entries().map((m) => m.registryName), ['com.a/one']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('index: never reaches the network in a test without an injected fetch, nor with TASKDESK_CONNECTOR_INDEX=off', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-index-'));
   const idx = new ConnectorIndex({ file: path.join(dir, 'x.json') });
@@ -578,7 +589,7 @@ function deps(o: { addr?: string; status?: number; type?: string; body?: Buffer;
 }
 
 test('private, loopback, link-local and CGNAT addresses are refused, also inside IPv6', () => {
-  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.16.5.4', '172.31.255.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '::1', '::', 'fc00::1', 'fd12::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1', '2002:a00:1::1', 'not-an-ip'])
+  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.16.5.4', '172.31.255.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '::1', '::', 'fc00::1', 'fd12::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:7f00:1', '::127.0.0.1', '::7f00:1', '64:ff9b::a00:1', '2002:a00:1::1', 'not-an-ip'])
     assert.equal(privateAddress(ip), true, ip);
   for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(privateAddress(ip), false, ip);
 });
@@ -642,4 +653,34 @@ test('icon route: only addresses the catalog named, served from the cache, SVG w
   const priv = deps({ addr: '192.168.0.10' });
   assert.equal((await get(`/connector-icons/${iconHash(privUrl)}.png`, priv)).status, 502);
   assert.equal(priv.gets.length, 0);
+});
+
+test('a team registry entry takes its registry name as its id, so Connect can add it', () => {
+  const team = { id: 'acme-weather', title: 'Acme Weather', about: 'Forecasts', category: 'data', registryName: 'com.acme/weather', teamSource: 'https://registry.example.com', server: { transport: 'http', url: 'https://weather.example.com/mcp' }, auth: { kind: 'oauth' }, source: 'team' };
+  const c = catalogRows({ kit: [team], registry: [] });
+  assert.equal(catalogPage(c, {}, false).entries[0].id, 'com.acme/weather');
+  assert.equal(c.find('acme-weather')?.e.title, 'Acme Weather');
+});
+
+test('takesAccounts: every connector that reaches an account of the person takes more than one, under names of their own', async () => {
+  const { takesAccounts } = await import('./connectorcatalog.ts');
+  for (const kind of ['key', 'oauth', 'cimd', 'oauth-app']) assert.equal(takesAccounts({ auth: { kind } }), true, kind);
+  assert.equal(takesAccounts({ auth: { kind: 'account', provider: 'google' } }), true);
+  assert.equal(takesAccounts({ auth: { kind: 'account', provider: 'microsoft' } }), true);
+  // Nothing to sign in to: a second copy would be the same connector.
+  assert.equal(takesAccounts({ auth: { kind: 'none' } }), false);
+  assert.equal(takesAccounts({}), false);
+  // GitHub is one sign-in for git, gh and its connector; a connector that drives this computer exists once.
+  assert.equal(takesAccounts({ auth: { kind: 'account', provider: 'github' } }), false);
+  assert.equal(takesAccounts({ auth: { kind: 'key' }, thisMachine: true }), false);
+});
+
+test('githubEntry keeps a long display name whole at 100 characters', () => {
+  const item = {
+    server: {
+      name: 'io.github.example/server',
+      _meta: { 'io.modelcontextprotocol.registry/publisher-provided': { github: { displayName: `${'d'.repeat(99)}\u{1F600}tail`, stargazerCount: 1 } } },
+    },
+  };
+  assert.equal(githubEntry(item)?.displayName, 'd'.repeat(99));
 });

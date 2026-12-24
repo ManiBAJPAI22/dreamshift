@@ -7,20 +7,28 @@
 // even closing the app loses nothing once the upload is done).
 import { api } from "./api.ts";
 import { getLang, translate } from "./i18n.ts";
+import { joinTranscript } from "./imagerefs.ts";
+import { textWindow } from "./textwindow.ts";
 import { isLost } from "./unsent.ts";
 import type { Recording } from "./voice.ts";
 
 /** The pure parts (tested in voicetext.test.ts). */
 
-/** `said` put into `text` at the cursor, with a space or a line break on each side as needed. */
+/** Text the words follow without a space: whitespace, an opening bracket or quote ("(", "¿", a `"` that starts a word). */
+const JOINS_BEFORE = /(?:\s|[([{¿¡„«‚]|(?:^|[\s([{])["'“‘])$/;
+/** Text that follows the words without a space: whitespace, or punctuation and closing marks that end there (never the
+ *  dot of ".env" or the quote that opens the next word). Chinese and Japanese punctuation has no space after it. */
+const JOINS_AFTER = /^(?:\s|[.,;:!?…)\]}»"'”“’‘]+(?=\s|$)|[，。、；：！？）】」』])/;
+
+/** `said` put into `text` at the cursor, with a space on each side where the text around it needs one. */
 export function insertAt(text: string, at: number, said: string): { text: string; caret: number } {
   const s = said.trim();
   if (!s) return { text, caret: at };
   const i = Math.max(0, Math.min(at, text.length));
   const before = text.slice(0, i);
   const after = text.slice(i);
-  const pre = before && !/\s$/.test(before) ? " " : "";
-  const post = after && !/^\s/.test(after) ? " " : "";
+  const pre = before && !JOINS_BEFORE.test(before) ? " " : "";
+  const post = after && !JOINS_AFTER.test(after) ? " " : "";
   const out = before + pre + s + post + after;
   return { text: out, caret: (before + pre + s).length };
 }
@@ -31,11 +39,12 @@ export type BoxDraft = { before: string; after: string };
 export function around(el: { value: string; selectionStart: number | null } | null | undefined, focused: boolean): BoxDraft {
   const text = el?.value ?? "";
   const at = focused && el?.selectionStart != null ? el.selectionStart : text.length;
-  return { before: text.slice(0, at).slice(-1500), after: text.slice(at).slice(0, 1500) };
+  return textWindow(text.slice(0, at), text.slice(at), 1500);
 }
 
-/** Typed text and dictated text as one message (as server/voice.ts joinVoice). */
-export const joinSaid = (typed: string, said: string) => [typed.trim(), said.trim()].filter(Boolean).join("\n\n");
+/** Typed text and dictated text as one message, the dictated text before the picked elements and the file list (as
+ *  server/voice.ts joinVoice): Apple Speech here, or several recordings, join it in the app. */
+export const joinSaid = joinTranscript;
 
 /** A box's saved text with dictated text added at its end. */
 export const appendSaid = (saved: string, said: string) => (saved.trim() ? `${saved.replace(/\s+$/, "")} ${said.trim()}` : said.trim());

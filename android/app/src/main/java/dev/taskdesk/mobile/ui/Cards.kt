@@ -60,7 +60,9 @@ import dev.taskdesk.mobile.CardParts
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -375,14 +377,18 @@ private fun AskCard(card: ChatEvent, a: CardActions, runSecret: ((Int) -> Unit)?
                 QuestionThread(card.qa, i)
             }
         }
-        if (multi && ticked.isNotEmpty()) Button(onClick = { send(ticked); ticked = emptyList() }) { Text(if (ticked.size == 1) tr("Send") else tr("Send {n}", "n" to ticked.size)) }
+        // A multi card's Send is there from the start (greyed out until a tick): the first tick never adds a row and moves
+        // the options, so a quick second tap lands on the option it was meant for, not on Send.
+        if (multi) CardFootRow {
+            CardButton(if (ticked.size <= 1) tr("Send") else tr("Send {n}", "n" to ticked.size), { send(ticked); ticked = emptyList() }, primary = true, icon = Icons.AutoMirrored.Filled.Send, enabled = ticked.isNotEmpty())
+        }
         if (paged) PagedQuestions(card, link) { a.answer(card, it) }
         val reminds = opts.indices.filter { opts[it].isRemind }
         if (reminds.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             reminds.forEach { i ->
                 val o = opts[i]
                 val tag = RemindTimes.preview(o.at, o.atMs) ?: o.label
-                ActionChip(tag, onClick = { a.remindOption(card, i) }, icon = Icons.Filled.Notifications)
+                CardRemindChip(tag, onClick = { a.remindOption(card, i) })
             }
         }
         Links(card, a)
@@ -443,7 +449,7 @@ private fun MacCommandRow(c: dev.taskdesk.mobile.api.Command, onRun: () -> Unit)
         ) {
             Text(if (copied) tr("Copied") else tr("Copy"))
         }
-        if (c.secret != true) TextButton(onClick = onRun) { Text(tr("Run on computer"), fontWeight = FontWeight.SemiBold) }
+        if (c.secret != true) CardButton(tr("Run on computer"), onRun)
     }
 }
 
@@ -528,11 +534,9 @@ private fun PagedQuestions(card: ChatEvent, link: ComposerLink?, send: (String) 
     }
     Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RowLine()
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { next(skip = true) }, enabled = !sent) { Text(tr("Skip")) }
-            Button(onClick = { next(skip = false) }, enabled = MultiAsk.answered(st) && !sent) {
-                Text(if (sent) tr("Sent") else if (last) tr("Submit") else tr("Next##step"))
-            }
+        CardFootRow {
+            CardButton(if (sent) tr("Sent") else if (last) tr("Submit") else tr("Next##step"), { next(skip = false) }, primary = true, enabled = MultiAsk.answered(st) && !sent)
+            CardButton(tr("Skip"), { next(skip = true) }, enabled = !sent)
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             IconButton(onClick = { go(at - 1) }, enabled = at > 0, modifier = Modifier.size(36.dp)) { // design-lint: allow 36 dp arrows beside the tiles, the same size on every app
@@ -569,6 +573,7 @@ private fun PagedQuestions(card: ChatEvent, link: ComposerLink?, send: (String) 
 /** The icon of a proposal's tag (web PROPOSAL_ICON): a Bot takeover shows the Bot. */
 private fun proposalIcon(kind: String?): androidx.compose.ui.graphics.vector.ImageVector = when (kind) {
     "takeover" -> Glyphs.SmartToy
+    "teammate" -> Icons.Filled.Person
     "risky-login", "hard-site", "site-blocked" -> Glyphs.ErrorCircle
     "security-mode" -> Glyphs.Shield
     "merge" -> Glyphs.Merge
@@ -587,6 +592,7 @@ private fun ProposalCard(card: ChatEvent, a: CardActions) {
     val warns = kind == "risky-login" || kind == "hard-site" || kind == "site-blocked"
     val tag = when {
         kind == "takeover" -> tr("Handover from {name}", "name" to (card.proposal?.fromPerson?.takeIf { it.isNotEmpty() }?.let { dev.taskdesk.mobile.PeopleRules.name(it, emptyMap()) } ?: tr("Owner")))
+        kind == "teammate" -> tr("Message from {name}", "name" to (card.proposal?.fromPerson?.takeIf { it.isNotEmpty() }?.let { dev.taskdesk.mobile.PeopleRules.name(it, emptyMap()) } ?: ""))
         warns -> tr("Dreamshift warns")
         else -> tr("Dreamshift suggests")
     }
@@ -596,7 +602,8 @@ private fun ProposalCard(card: ChatEvent, a: CardActions) {
         Markdown(card.question.orEmpty(), card = true)
         // A bug offer, a handover and a warning say what it means in their first paragraph; Server Security's three
         // choices say what each one does, in full.
-        if (kind == "security-mode") card.context?.takeIf { it.isNotBlank() }?.let { Markdown(it, muted = true, card = true) }
+        // A teammate's held message: all of what they sent.
+        if (kind == "security-mode" || kind == "teammate") card.context?.takeIf { it.isNotBlank() }?.let { Markdown(it, muted = true, card = true) }
         else if (kind == "bug" || kind == "takeover" || warns) card.context?.substringBefore("\n\n")?.trim()?.takeIf { it.isNotEmpty() }?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = p.inkMuted)
         }
@@ -746,11 +753,16 @@ fun OpenDoneCard(card: ChatEvent, a: CardActions, link: ComposerLink? = null) {
                             modifier = Modifier.padding(start = 8.dp, end = 8.dp).border(0.5.dp, p.line, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }) else null,
-                    end = if (st.kind == "new") ({
-                        Text(tr("New chat"), style = MaterialTheme.typography.labelSmall, color = p.inkFaint, modifier = Modifier.padding(start = 6.dp))
+                    // The first of two or more steps is the recommended one (the foot's Start; the web's dock-rec tag).
+                    end = if ((k == 0 && keys.size > 1 && !RECOMMEND.containsMatchIn(st.label)) || st.kind == "new") ({
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 6.dp)) {
+                            if (k == 0 && keys.size > 1 && !RECOMMEND.containsMatchIn(st.label)) RecommendedTag()
+                            if (st.kind == "new") Text(tr("New chat"), style = MaterialTheme.typography.labelSmall, color = p.inkFaint)
+                        }
                     }) else null,
                     trailing = {
-                        Checkbox(checked = on, onCheckedChange = { toggle() })
+                        // Alternatives (report_done `one_of`): no tick box, a tap starts exactly one (web Dock.tsx DockDone).
+                        if (card.oneOf != true) Checkbox(checked = on, onCheckedChange = { toggle() })
                         IconButton(onClick = { askOn(i, k + 1, st.label) }) {
                             Icon(Glyphs.Help, tr("Ask about this next step"), tint = p.inkFaint.copy(alpha = 0.7f), modifier = Modifier.size(IconSize.row))
                         }
@@ -759,29 +771,27 @@ fun OpenDoneCard(card: ChatEvent, a: CardActions, link: ComposerLink? = null) {
                 QuestionThread(card.qa, i)
             }
         }
-        CardFoot(instructions, null, here = here) {
-            if (keys.isNotEmpty()) Button(onClick = { start() }) {
-                val n = ticked.size
-                Text(if (n > 1) tr("Start {n} steps", "n" to n) else if (n == 1) tr("Start 1 step") else tr("Start step 1"))
-            }
-            if (remindMain) Button(onClick = { a.remindStep(s.remind[0]) }) {
-                Icon(Icons.Filled.Notifications, null, Modifier.size(IconSize.inline))
-                // The time the server read when the card went up ("Remind me tomorrow 9:00"), else the agent's label.
-                val first = steps[s.remind[0]]
-                Text(" " + (RemindTimes.preview(first.at, first.atMs)?.let { tr("Remind me {when}", "when" to it) } ?: first.label), textAlign = TextAlign.Center)
-            }
-            if (keys.isEmpty() && !remindMain) Button(onClick = a.archive) { Text(tr("Archive##verb")) }
-            else OutlinedButton(onClick = a.archive) { Text(tr("Archive##verb")) }
-        }
         val chips = if (remindMain) s.remind.drop(1) else s.remind
         if (chips.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             chips.forEach { i ->
                 val st = steps[i]
-                val tag = RemindTimes.preview(st.at, st.atMs) ?: st.label
-                ActionChip(tag, onClick = { a.remindStep(i) }, icon = Icons.Filled.Notifications)
+                CardRemindChip(RemindTimes.preview(st.at, st.atMs) ?: st.label, onClick = { a.remindStep(i) })
             }
         }
         Links(card, a)
+        CardFoot(instructions, null, here = here) {
+            if (keys.isNotEmpty()) {
+                val n = ticked.size
+                // Nothing ticked: the button names the step it starts (web Dock.tsx DockDone), not "step 1".
+                CardButton(if (n > 1) tr("Start {n} steps", "n" to n) else if (n == 1) tr("Start 1 step") else tr("Start: {step}", "step" to recommended(steps[keys[0]].label).first), { start() }, primary = true, icon = Icons.Filled.PlayArrow)
+            }
+            if (remindMain) {
+                // The time the server read when the card went up ("Remind me tomorrow 9:00"), else the agent's label.
+                val first = steps[s.remind[0]]
+                CardButton(RemindTimes.preview(first.at, first.atMs)?.let { tr("Remind me {when}", "when" to it) } ?: first.label, { a.remindStep(s.remind[0]) }, primary = true, icon = Icons.Filled.Notifications)
+            }
+            CardButton(tr("Archive##verb"), a.archive, primary = keys.isEmpty() && !remindMain, icon = Glyphs.Archive)
+        }
     }
 }
 

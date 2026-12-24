@@ -34,8 +34,10 @@ happened. There is no pinned dock and no Questions column: the open card is the 
   and on the right, muted, what came of it. A click shows the whole card. What the line says is one rule for all apps
   (`foldLine` in `web/dock.ts`, the `"line"` cases of `web/cardfold.cases.json`, run by the web, the iPhone and Android):
   the picked option(s) or next step(s) with the person's note ("Frankfurt · Paris · both please"), "You replied below"
-  for a written answer, "No longer needed", "Approved", "Answered by Dreamshift", "n to-dos open" on a done card without
-  a picked step; a stack shows its counts; the open card folded at the end shows "Show card". The line is `FoldRow` in
+  for a written answer, "No longer needed", "Approved", "Answered by Dreamshift", "Done by itself" for a card its watch
+  answered (the step worked, so no "Command not run" either), the option picked on a proposal (the server keeps it as
+  `chosen` on the card, as the activity row after it says the same), "n to-dos open" on a done card without a picked
+  step; a stack shows its counts; the open card folded at the end shows "Show card". The line is `FoldRow` in
   `web/DecisionLook.tsx`. Past cards stay where they were in the chat; the message that only picked an option or a step
   is not shown again as a bubble (`cardAnswers`/`readAnswer`, `doneAnswers` in `web/dock.ts`); a written answer stays a
   message. Unfolded, a past question card shows its options with the pick ticked and the note below (`AskCard` in
@@ -112,10 +114,11 @@ up as one **decision stack** instead (the `decisions` tool, `server/tools.ts`; r
 - **Typing for a card:** a card has no text field of its own. "Question or instructions" (⌘I, Ctrl+I) and an option's
   "?" point the chat's reply box at the card (a chip above the text says where it goes, × or esc writes a normal message
   again, `web/cardtarget.ts`). ↵ sends the text with `stack-ask`. On the whole card the server reads it first, in any
-  language: a "?" asks; else the task's small model says QUESTION or DECISION (no reading within 8 s, an error or an
-  unclear word: the server's word rule, `stackTextAsks` in `server/cardqaflow.ts`). A decision or an instruction ("Ja,
+  language: the task's small model says QUESTION or DECISION, also for a text with a "?" (an instruction that quotes a
+  question to send, or adds one, is a decision); no reading within 8 s, an error or an unclear word: the server's word
+  rule, where a "?" asks (`stackTextAsks` in `server/cardqaflow.ts`). A decision or an instruction ("Ja,
   folg deiner Empfehlung") decides the card like Skip with the text as its note (`decided: true` in the reply; the
-  clients go on like after a pick, with Undo); a question goes to the agent: the next card shows, this one comes back
+  clients go on like after a pick, with Undo, and never wait for this reading: the next card shows at once); a question goes to the agent: the next card shows, this one comes back
   with the agent's answer. A question on an option ("?") always stays a question. An option or Skip picked while text
   waits takes it along as the note. Once every
   card is decided, "Question on the stack" does the same for the stack. Older cards with `explain` and `risks` show them
@@ -154,7 +157,11 @@ the rules, `server/cardqaflow.ts` the effects; tests `server/cardqa.test.ts`).
 - **To the agent:** the person's text as a message with `explain` (it answers no card, the chat stays where it is, a
   running turn gets it live) and `cardQ {card, stackCard?, q}` on the chat event, plus a note only the agent reads with
   the question id. The chat leaves these messages out (the card shows them).
-- **The answer:** the agent calls `card_answer {question, text, media?}`; the answer shows under the option. A turn that
+- **The answer:** the agent calls `card_answer {question, text, media?}`; the answer shows under the option. On a stack
+  card the same call also says whether the card still fits: `still_fits: true`, or `update` (context, options, question,
+  links, with `why`) or `withdraw` (why) when the agent did or changed something for it; without one of them the call
+  is refused, so a card never keeps offering a draft or a step that is already done (seen 2026-12-21: "Send + start bug
+  chat" after the bug chat had started). A turn that
   ends without one (and without an error) takes the agent's chat text after the question as the answer (`fillFromChat`,
   never Claude Code's own error lines), so a card never waits forever.
 - **Stack order:** a waiting card with an open question goes to the end of the person's queue, after the skipped ones
@@ -181,6 +188,17 @@ Every card that asks the person something has the decision stack's look (web `we
 - The **centred foot**: Question or instructions (⌘I; "Write your answer" on a card that only wants text) and **Skip**
   (S: the card is answered with "(skipped)"). A next-step offer has no Skip (Not now is its second option); a card with
   several questions has the stack's foot (Skip, Next / Submit, ← a tile per question →) and "2 / 3" in the corner next to the question.
+- **Card buttons** (the foot of every card: question, done, stack, several questions; the passkey card's Approve)
+  are the platform's own, the same everywhere on that platform, and only the order (the main action first) is shared:
+  - web and desktop app: the design system's `Button` (36 px, outline; the one main action `primary`), in one centred
+    row, with its key in the button.
+  - iPhone and iPad: the system's `.bordered` capsule in the regular size, the one main action `.borderedProminent`
+    (ink), medium weight (`cardFoot` / `CardFootLabel` / `CardFootGrid` in `Parts.swift`). Two side by side (the same
+    width when each fits in half), a third below them across the width (Start · Archive, then Question or
+    instructions); a pair that does not fit side by side (large text) takes a row each.
+  - Android: Material 3, the main action a filled `Button`, every other one an `OutlinedButton`, icons in the standard
+    18 dp (`CardButton` / `CardFootRow` in `DecisionLook.kt`), laid out two by two across the card like the iPhone's.
+  - Reminder and link chips belong to the content and sit above the foot's line (Android: `AssistChip`).
 - Proposals have no foot (Dreamshift asks, not the agent): every choice is a row, no ⋯ menu.
 - A **form** (`fields`) is a list of rows too, one per field: the label, the field itself to type into (one line, several
   lines for `kind: "long"`) and the mic (voice dictation) on its right, a check once it has a value. The chat's reply box
@@ -219,13 +237,16 @@ On the iPhone, the one place in a chat that needs the person: pinned between the
   a passkey card, a card with `fields` or pages (there ⌘↵ sends those), nor while the reply box holds text.
 - **Option + note** (off: a pick never takes the reply box's text; it stays until it is sent or deleted. The server still reads `note`): when the reply box had text, the options read "EU + note"; a click sends `{ text: reply, note }`
   and empties the box. Without text a click sends the reply alone.
-- `multi: true`: checkboxes next to the options and "Send N" (⇧1–9, ⇧↵ on the web), as before.
+- `multi: true`: checkboxes next to the options and "Send N" (⇧1–9, ⇧↵ on the web), as before. Send is under the options from the start, greyed out until the first tick (web, iPhone, Android): the first tick never adds a row and moves the options, so a quick second tap lands on the option it was meant for and never on "Send 1".
 - **Explain**: a "?" next to every option and next step (web: shows on hover or focus, always on touch screens; also ⌥1–9; iPhone: always visible, also long-press). On a question card and a done card it points the reply box at the option or step (see "One look for every card").
 - **No text field inside the card.** A card with `input` (or without options) puts the reply box into answer mode: its
   placeholder becomes the card's placeholder (else "Your answer…"), the web opens and focuses the reply box.
 - Remind options: one row of small bell chips under the options ("🔔 Fri 9:35"), not big buttons.
 - Commands and the server browser are rows of the card's list (see "One look for every card"); links and media stay on the card, compact. Commands run from both clients
-  (`card-command`); secret commands only on the web (they need the terminal).
+  (`card-command`); secret commands only on the web (they need the terminal). Once each command of the card ran (its
+  last run counts, with or without an error), the agent goes on with all results and exit codes: a card without options
+  is answered by that, a card with options stays open for them and the agent only gets the results (`afterCardCommand`
+  in `server/asks.ts`). A failure no longer leaves the card waiting for a rerun.
 - **Several questions** (`more` on ask_user, web/multiask.ts; iPhone `MultiAsk.swift`, Android `MultiAsk.kt`, the same cases in web/multiask.cases.json): one question at a time, radio buttons (or tick boxes with `multi`) and Other, then the decision stack's
   foot: Skip (S), Next / Submit (⌘↵), ← a tile per question → (← and → move too) and "Question 2 of 3". Other's text
   is typed in the reply box ("Your answer · …" chip); ↵ there takes it and moves on. Number keys pick on the shown question. Nothing goes out before Submit; then one message lists each question with its
@@ -302,8 +323,9 @@ cannot sign itself; the page opens in a window of its own on the device the pers
   starts a new chat has the tag "New chat" and leaves this chat open: Archive stays its own click), a box on the right
   to tick several, a "?" next to each. A row starts its step at once; "?" points the reply box at the step ("Question on
   next step n · label"), the agent answers inside the card. No row is dark: the foot's first button is the main action.
-- The centred foot: **Start n steps** (⌘↵; the ticked ones, with nothing ticked "Start step 1" starts the first,
-  recommended one), **Archive** (E; dark when there are no next steps) and **Question or instructions** (⌘I). The text
+- The centred foot: **Start n steps** (⌘↵; the ticked ones, with nothing ticked "Start: <the first step's label>"
+  starts the first, recommended one; with two or more steps that row has the tag "Recommended", like a stack card's
+  first option), **Archive** (E; dark when there are no next steps) and **Question or instructions** (⌘I). The text
   typed for the card starts the ticked steps as their note; with nothing ticked it goes out as a normal message (a
   target's `send` answers `"message"`, `web/cardtarget.ts`). Only reminders: "Remind me …" is the first button.
 - Remind steps: bell chips. Links: chips.
@@ -329,6 +351,18 @@ A Bot takeover offer (proposal kind `takeover`, `server/handover.ts` `syncOfferC
 with **Take it over** / **No**, shown only to the person the Bot is offered to (`proposalShown` in `web/takeover.ts`,
 cases `web/takeover.cases.json`, run by the web, iPhone and Android): for everyone else it is not in the chat at all, and
 it puts the Bot in nobody's Needs you. It closes by itself when the offer ends.
+
+### A teammate's message
+
+On a shared server a chat's turns run as its owner, so what someone else sends there (a message, a card's answer, a next
+step, a stack decision, Resume, a side chat, an item for a Bot's work list; also an admin, also their agent) starts no turn: the server holds it on a
+card in the owner's chat (proposal kind `teammate`, `server/teammatemsg.ts` `holdRequest`), and the answer says
+`held: true`. The card ("Message from Bob", the text, **Allow** / **Decline**, keys 1 and 2, ⌘K "Allow Bob's message")
+shows only to the owner (`proposalShown`, cases `web/takeover.cases.json`) and goes first in the dock, before the agent's
+own cards. It counts as a question: Needs you and a push for the owner, also while the agent works. Only the owner's own
+click decides (`answerTeammate`; a teammate, an admin and every agent get 403): Allow sends the request as it was sent,
+in the teammate's name ("[Bob wrote this, not Ann …]"), Decline drops it; the activity row says which. The owner's own
+agents (from their other chats and Bots) and the people on a Bot's team or its manager are not held. Stop is never held.
 
 ## 2. Questions
 

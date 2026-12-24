@@ -1039,6 +1039,34 @@ test('live video after a service restart: a new connection to the kept Chrome st
   }
 });
 
+test("live video: an agent's auto-attach does not keep the extension's service worker from starting", { skip }, async () => {
+  const m = await start();
+  const { LiveVideo } = await import('./livevideo.ts');
+  const c = await m.caller();
+  const { targetId } = await c.cdp.call<{ targetId: string }>('Target.createTarget', { url: pageUrl, background: true });
+  // An agent's client (chrome-devtools-mcp, Puppeteer) auto-attaches to every new target and waits for a debugger.
+  c.cdp.on('event', (method: string, params: any) => {
+    if (method !== 'Target.attachedToTarget' || !params?.waitingForDebugger) return;
+    if (String(params.targetInfo?.url ?? '').startsWith('chrome-extension://')) {
+      // What the mux does with an agent's auto-attach to an extension target: detach it at once (and let it run).
+      void c.cdp.call('Target.detachFromTarget', { sessionId: params.sessionId }).catch(() => {});
+    } else {
+      // The agent's own client resumes the targets it manages.
+      void c.cdp.call('Runtime.runIfWaitingForDebugger', {}, params.sessionId).catch(() => {});
+    }
+  });
+  await c.cdp.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  try {
+    // Threw "The live video extension did not load.": the paused worker never ran sw.js.
+    const lv = new LiveVideo(() => c.cdp);
+    await lv.show(targetId, pageUrl, 800, 600);
+  } finally {
+    await c.cdp.call('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    await c.cdp.call('Target.closeTarget', { targetId }).catch(() => {});
+    c.client.close();
+  }
+});
+
 test('live view on a phone: the mobile site (phone user agent), a switch to the desktop site, plain again after', { skip }, async () => {
   const m = await start();
   const page = http.createServer((q, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<body>${q.headers['sec-ch-ua-mobile'] ?? ''}|${q.headers['user-agent']}</body>`));
@@ -1213,4 +1241,25 @@ test('live view snapshot: a pending initial snapshot does not block pointer inpu
   assert.deepEqual(clicks, ['mousePressed'], 'click reached the page while snapshot() was still pending');
   releaseShot();
   await snap;
+});
+
+test('live view remove: closing the last active viewer while a parked viewer remains unpauses agents and stops screencast', async () => {
+  let paused = false;
+  const mux = { get paused() { return paused; }, setPaused(on: boolean) { paused = on; }, agentActive: () => false, listClients: () => [] };
+  const calls: string[] = [];
+  const view = new LiveView('default', () => mux as any) as any;
+  view.client = { closed: false };
+  view.session = 's1';
+  view.casting = true;
+  view.cdp = { call: async (method: string) => (calls.push(method), {}) };
+  const parked = { ws: { readyState: WebSocket.OPEN, send: () => {} }, fit: null, parked: true };
+  const active = { ws: { readyState: WebSocket.OPEN, send: () => {} }, fit: { w: 390, h: 700, dpr: 2, mobile: true } };
+  view.viewers.add(parked);
+  view.viewers.add(active);
+  await view.input(active, { t: 'pause', on: true, task: 't1' });
+  assert.equal(paused, true);
+  await view.remove(active);
+  assert.deepEqual([paused, view.manualPause, view.takenFrom, view.casting], [false, false, null, false]);
+  assert.ok(calls.includes('Page.stopScreencast'));
+  assert.ok(!calls.includes('Page.startScreencast'));
 });

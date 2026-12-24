@@ -114,6 +114,10 @@ object Md {
                 val (b, c, label, url, it2) = m.destructured
                 when {
                     b.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(b) }
+                    // A file path ("~/work/report.pdf", "web/App.tsx:120"; ChatPath): a tap opens it in the local browser
+                    // (the chat's link handler, ChatScreen `openLink`).
+                    c.isNotEmpty() && dev.taskdesk.mobile.ChatPath.of(c) != null ->
+                        withLink(LinkAnnotation.Url(dev.taskdesk.mobile.ChatPath.link(c), TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, textDecoration = TextDecoration.Underline)))) { append(c) }
                     c.isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp)) { append(c) }
                     url.isNotEmpty() -> withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) { append(label) }
                     else -> withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) { append(it2) }

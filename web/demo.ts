@@ -92,6 +92,36 @@ function eventsOf(raw: Obj[], end: number): Obj[] {
   return raw.map((e) => ({ ...clone(e), at: end - (last - (Number(e.at) || 0)) * STEP }));
 }
 
+/** web/demo.json in the person's language, by its own rule (`i18n`, the same in Demo.swift and Demo.kt): the strings
+ *  under its `text` keys, in its `lists` arrays, the `name` of each item under its `named` keys and the `text` keys
+ *  inside the JSON strings under its `json` keys go through `say`; everything else (ids, times, commands, a tool's JSON
+ *  answer) stays. */
+export function localize(d: DemoData = data, say: (s: string) => string = (s) => tr(s)): DemoData {
+  const rule = d.i18n;
+  const walk = (v: unknown, key = ''): unknown => {
+    if (typeof v === 'string') {
+      if (rule.text.includes(key)) return v.startsWith('{') ? v : say(v);
+      if (rule.json.includes(key)) {
+        try {
+          const o = JSON.parse(v) as unknown;
+          if (o && typeof o === 'object' && !Array.isArray(o)) return JSON.stringify(walk(o));
+        } catch {
+          /* not JSON: stays */
+        }
+      }
+      return v;
+    }
+    if (Array.isArray(v)) {
+      if (rule.lists.includes(key)) return v.map((x) => (typeof x === 'string' ? say(x) : walk(x)));
+      if (rule.named.includes(key)) return v.map((x) => (x && typeof x === 'object' && typeof (x as Obj).name === 'string' ? { ...(walk(x) as Obj), name: say((x as Obj).name) } : walk(x)));
+      return v.map((x) => walk(x));
+    }
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === '_about' || k === 'i18n' ? x : walk(x, k)]));
+    return v;
+  };
+  return walk(d) as DemoData;
+}
+
 /** The demo as it starts: the sample tasks of web/demo.json, fresh each time it is opened. */
 export function seed(now: number, d: DemoData = data): DemoState {
   const issues = d.issues.map((i, k) => ({ creator: d.person.id, order: k, ...dated(i, now) }));

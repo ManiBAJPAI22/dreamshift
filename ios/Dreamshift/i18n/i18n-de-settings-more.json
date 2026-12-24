@@ -131,7 +131,7 @@
   "No automatic check": "Keine automatische Prüfung",
   "No check is known for {name}.": "Für {name} ist keine Prüfung bekannt.",
   "No incoming webhooks yet": "Noch keine eingehenden Webhooks",
-  "No keys yet. Agents store keys here with “taskdesk secret set”, and connectors ask for theirs.": "Noch keine Schlüssel. Agenten speichern Schlüssel hier mit „taskdesk secret set“, und Konnektoren fragen nach ihren.",
+  "No keys yet. Agents store keys here with “dreamshift secret set”, and connectors ask for theirs.": "Noch keine Schlüssel. Agenten speichern Schlüssel hier mit „dreamshift secret set“, und Konnektoren fragen nach ihren.",
   "No memory: agents start every chat without notes": "Kein Gedächtnis: Agenten starten jeden Chat ohne Notizen",
   "No note matches.": "Keine Notiz passt.",
   "No notes yet. Agents save what you tell them to remember, and the nightly run adds what the day taught.": "Noch keine Notizen. Agenten speichern, was sie sich merken sollen, und der nächtliche Lauf ergänzt, was der Tag gezeigt hat.",
@@ -168,8 +168,6 @@
   "Only you, on your own devices": "Nur du, auf deinen eigenen Geräten",
   "Open the {portal} and make a {app} (any name, e.g. Dreamshift).": "Öffne das {portal} und erstelle eine {app} (beliebiger Name, z. B. Dreamshift).",
   "Open {bot} in {name} and send it this code in a direct message:": "Öffne {bot} in {name} und sende ihm diesen Code in einer Direktnachricht:",
-  "Open {bot} in {name} and tap Start, or send it this code:": "Öffne {bot} in {name} und tippe auf Start, oder sende ihm diesen Code:",
-  "Open {bot} in {name} or send it this code:": "Öffne {bot} in {name} oder sende ihm diesen Code:",
   "Optional features": "Zusatzfunktionen",
   "Optional folder when the payload does not pass one": "Optionaler Ordner, wenn die Anfrage keinen angibt",
   "Optional: imap.example.com": "Optional: imap.example.com",
@@ -521,5 +519,5 @@
   "Rename {name}": "{name} umbenennen",
   "Set up the Dreamshift network on this server first: people join it with a code.": "Richte zuerst das Dreamshift-Netzwerk auf diesem Server ein: Personen treten ihm mit einem Code bei.",
   "Only you use this server. To work on it as a team, an admin runs these once on the server over SSH:": "Nur du nutzt diesen Server. Damit ihr ihn als Team nutzt, führt ein Admin diese Befehle einmal per SSH auf dem Server aus:",
-  "Your chats, settings and Claude accounts stay yours. Your agents then run as a Linux user of their own: the second line copies your repos there. Set up connectors and sign-ins again (Settings › Connectors, or `taskdesk export-to` from your computer) and connect your phone again (Settings › Environments › Add › Add phone). Then add people here.": "Deine Chats, Einstellungen und Claude-Konten bleiben deine. Deine Agenten laufen dann als eigener Linux-Nutzer: Die zweite Zeile kopiert deine Repos dorthin. Richte Konnektoren und Anmeldungen neu ein (Einstellungen › Konnektoren oder `taskdesk export-to` von deinem Computer) und verbinde dein Handy neu (Einstellungen › Umgebungen › Hinzufügen › Handy hinzufügen). Danach fügst du hier Personen hinzu."
+  "Your chats, settings and Claude accounts stay yours. Your agents then run as a Linux user of their own: the second line copies your repos there. Set up connectors and sign-ins again (Settings › Connectors, or `dreamshift export-to` from your computer) and connect your phone again (Settings › Environments › Add › Add phone). Then add people here.": "Deine Chats, Einstellungen und Claude-Konten bleiben deine. Deine Agenten laufen dann als eigener Linux-Nutzer: Die zweite Zeile kopiert deine Repos dorthin. Richte Konnektoren und Anmeldungen neu ein (Einstellungen › Konnektoren oder `dreamshift export-to` von deinem Computer) und verbinde dein Handy neu (Einstellungen › Umgebungen › Hinzufügen › Handy hinzufügen). Danach fügst du hier Personen hinzu."
 }

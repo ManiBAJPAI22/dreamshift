@@ -105,7 +105,7 @@ enum CareRules {
 
     /// What the last nightly care run did, in one line. `now` in milliseconds.
     static func nightlyLine(_ n: CareStatus.Nightly, now: Double = Date().timeIntervalSince1970 * 1000) -> String {
-        if !n.available { return n.why ?? tr("Not on this install") }
+        if !n.available { return n.why.map { tr($0) } ?? tr("Not on this install") }
         if !n.on { return tr("Off") }
         func when(_ t: Double) -> String {
             let h = Int(((now - t) / 3_600_000).rounded())

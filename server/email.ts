@@ -12,7 +12,9 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import { getDomain, getPublicSuffix } from 'tldts';
 import { internalAddress } from './netaddr.ts';
-import { quoteHeadAt } from '../kit/lib/quotehead.mjs';
+import { outlookHeadAt, quoteHeadAt, WHEN } from '../kit/lib/quotehead.mjs';
+import { clip } from '../web/imagerefs.ts';
+import { isSignoff } from '../web/mailview.ts';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, type ParsedMail } from 'mailparser';
 import nodemailer from 'nodemailer';
@@ -104,14 +106,20 @@ export function serversFor(address: string, body: Record<string, unknown> = {}):
 
 // ---------- text ----------
 
-/** Markdown as a plain-text mail: kept as it reads; links as "label (url)", images as their address. */
+/** Markdown as a plain-text mail: kept as it reads; links as "label (url)", images as their address. Fenced and inline
+ *  code stay as written (set aside as `toChatText` does): a link, an image or blank lines in it are part of the code. */
 export function toEmail(md: string): string {
+  const code: string[] = [];
+  const aside = (m: string) => `\u0000${code.push(m) - 1}\u0000`;
   return md
-    .replace(/\r/g, '')
-    .replace(/!\[[^\]]*\]\(([^)]+)\)/g, '$1')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, label: string, url: string) => (label === url ? url : `${label} (${url})`))
+    .replace(/[\r\u0000]/g, '')
+    .replace(/```[\s\S]*?```/g, aside)
+    .replace(/`([^`\n]+)`/g, aside)
+    .replace(/!\[[^\]]*\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, '$1')
+    .replace(/\[([^\]]+)\]\((https?:(?:[^()\s]|\([^()\s]*\))+)\)/gi, (_m, label: string, url: string) => (label === url ? url : `${label} (${url})`))
     .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .trim()
+    .replace(/\u0000(\d+)\u0000/g, (m, i: string) => code[Number(i)] ?? m);
 }
 
 // What reaches the agent is never cut, only marked (#1953): the person's own words first, then the rest of the mail
@@ -137,10 +145,23 @@ const SIG = /^-- ?$/;
 /** In any language a phrase between dashes is one too: "-----Mensaje original-----", "---------- Mesaj redirecționat ---------". */
 const SEPARATOR = /^(-{2,}\s*(Original Message|Ursprüngliche Nachricht|Forwarded message|Weitergeleitete Nachricht)\s*-{2,}|-{4,}\s*\p{L}[^-]{0,60}?\s*-{4,}|_{10,}|Begin forwarded message:|Anfang der weitergeleiteten Nachricht:)\s*$/iu;
 const isQuote = (l: string) => /^>/.test(l);
-/** "Sent from my iPhone" and the like, that mail apps add at the end. */
-const SENT_FROM = /^(sent from (my )?|von meinem |gesendet von |get outlook for )/i;
+/** "Sent from my iPhone" and the like, that mail apps add at the end, in the app's languages. */
+const SENT_FROM = /^(sent from (my )?|von meinem |gesendet von |enviado desde mi |envoyé (de|depuis) mon |get outlook for )/i;
 /** Outlook's header fields of a quoted or forwarded mail, in any language by their shape: a short label and ":" ("From:", "Asunto:", "De :"). */
 const FIELD = /^\p{L}[\p{L} ]{0,20}\s?:\s/u;
+/**
+ * Apple Mail's forward in any language by its shape: a short line ending with ":" ("Begin forwarded message:", and the
+ * same in French or Spanish), then the forwarded mail's header fields, at least three, the first naming an <address>
+ * and one with a date and a time (`WHEN`). Its words are only known in English and German (`SEPARATOR`).
+ */
+function forwardAt(lines: string[], i: number): boolean {
+  if (!/^\p{L}[\p{L}\p{M}' ]{2,60}\s?:\s*$/u.test(lines[i] ?? '')) return false;
+  let k = i + 1;
+  if (k < lines.length && !lines[k].trim()) k++;
+  const fields: string[] = [];
+  while (k < lines.length && fields.length < 8 && FIELD.test(lines[k])) fields.push(lines[k++]);
+  return fields.length >= 3 && /<[^\s<>@]+@[^\s<>]+>/.test(fields[0]) && fields.some((f) => WHEN.test(f.slice(0, 200)));
+}
 /** Whitespace and line wrapping do not count, nor the <…> a mail app puts around links. */
 const norm = (s: string) => s.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
 const tidy = (lines: string[]) => lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -152,7 +173,7 @@ const tidy = (lines: string[]) => lines.join('\n').replace(/\n{3,}/g, '\n\n').tr
  */
 function dropOwnQuote(rest: string[], sent: string[]): string[] {
   if (!sent.length) return rest;
-  const q = rest.findIndex((l, i) => SEPARATOR.test(l) || attribAt(rest, i) > 0 || isQuote(l));
+  const q = rest.findIndex((l, i) => SEPARATOR.test(l) || attribAt(rest, i) > 0 || isQuote(l) || outlookHeadAt(rest, i));
   if (q < 0) return rest;
   let i = q;
   while (i < rest.length) {
@@ -199,7 +220,9 @@ function dropOwnQuote(rest: string[], sent: string[]): string[] {
  */
 export function splitMail(mail: string, sent: string[] = []): { text: string; own: string; rest: string } {
   const lines = mail.replace(/\r/g, '').split('\n');
-  const hard = lines.findIndex((l) => SIG.test(l) || SEPARATOR.test(l));
+  // Outlook's header of the earlier mail without a separator above it (`outlookHeadAt`, as the Inbox reads it): the
+  // earlier mail starts there.
+  const hard = lines.findIndex((l, i) => SIG.test(l) || SEPARATOR.test(l) || forwardAt(lines, i) || outlookHeadAt(lines, i));
   const head = hard < 0 ? lines : lines.slice(0, hard);
   const tail = hard < 0 ? [] : lines.slice(hard);
   // The person's text ends with its last typed line: quotes and attributions below it belong to the rest, the ones
@@ -235,12 +258,10 @@ const REST_MAX = 8000;
 /** The message for the agent: the person's words, then the rest of the mail as one marked block. */
 export function withRest(text: string, rest: string): string {
   if (!rest) return text;
-  const r = rest.length > REST_MAX ? `${rest.slice(0, REST_MAX)}\n… (${rest.length - REST_MAX} more characters)` : rest;
+  const r = rest.length > REST_MAX ? `${clip(rest, REST_MAX)}\n… (${rest.length - REST_MAX} more characters)` : rest;
   return `${text ? `${text}\n\n` : ''}[The rest of the mail, below what they wrote: quoted or forwarded text, signature]\n${r}\n[End of the rest of the mail]`;
 }
 
-/** A sign-off line ("Best regards," "Mit freundlichen Grüßen", "LG"), English and German, alone on its line. */
-const SIGNOFF = /^((with |many |warm |kind |best |warmest |kindest )?(regards|wishes)|best|cheers|thanks( again| a lot)?|thank you|many thanks|all the best|sincerely( yours)?|yours( sincerely| truly)?|take care|(mit )?(freundlichen|besten|herzlichen|lieben|vielen|sonnigen) gr(ü|ue)(ß|ss)en|(viele|beste|liebe|herzliche|schöne) gr(ü|ue)(ß|ss)e|gr(ü|ue)(ß|ss)e|gruß|lg|vg|mfg|bg|danke( dir| euch| schön)?|vielen dank|beste|bis (bald|dann|später))[\s,.!]*$/i;
 const COMMAND = /^\/?(new|neu|stop|help|start)$/i;
 
 /**
@@ -251,16 +272,59 @@ export function commandOf(own: string): string | null {
   const lines = own.split('\n').map((l) => l.trim()).filter(Boolean);
   if (!lines.length || !COMMAND.test(lines[0])) return null;
   const after = lines.slice(1);
-  if (after.length && !(after.length <= 3 && SIGNOFF.test(after[0]) && after.every((l) => l.length <= 40))) return null;
+  // The same sign-offs the Inbox folds (`isSignoff`, web/mailview.ts), one list for both.
+  const signoff = isSignoff(after[0] ?? '');
+  if (after.length && !(after.length <= 3 && signoff && after.every((l) => l.length <= 40))) return null;
   return `/${lines[0].replace(/^\//, '').toLowerCase()}`;
 }
 
-/** A header without its RFC 5322 comments, "(…)", which the sender can partly fill. */
-const noComments = (h: string) => {
-  let t = h;
-  for (let k = 0; k < 10 && /\([^()]*\)/.test(t); k++) t = t.replace(/\([^()]*\)/g, ' ');
-  return t.replace(/\s+/g, ' ').trim().toLowerCase();
-};
+/**
+ * An Authentication-Results header as its clauses, each a list of words in lower case (RFC 8601 §2.2 with the lexical
+ * rules of RFC 5322 §3.2): a ";" or a space splits only outside a quoted string and outside a comment, comments "(…)"
+ * are dropped (also nested ones), and a backslash escapes the next character in both (a quoted-pair), so "\)" never
+ * ends a comment and "\"" never ends a quoted string. A quoted string stays one word with its quotes, also with a ";"
+ * or a space inside, and spaces around "=" are left out. Everything in a header that the sender could fill (a local part, a comment) thus stays inside its
+ * own word and can never read as a result or a property of its own.
+ */
+export function resultClauses(h: string): string[][] {
+  const clauses: string[][] = [[]];
+  let word = '';
+  let inQuote = false;
+  let comment = 0;
+  const flush = () => {
+    const c = clauses[clauses.length - 1];
+    // Spaces around "=" are allowed (RFC 8601 "dkim = pass"): such parts are one word, "dkim=pass".
+    if (word && c.length && (word.startsWith('=') || c[c.length - 1].endsWith('='))) c[c.length - 1] += word.toLowerCase();
+    else if (word) c.push(word.toLowerCase());
+    word = '';
+  };
+  for (let i = 0; i < h.length; i++) {
+    const ch = h[i];
+    if (ch === '\\' && (inQuote || comment > 0)) {
+      // A quoted-pair: the next character is taken as it is (and left out with the comment it is in).
+      if (inQuote) word += h[i + 1] ?? '';
+      i++;
+    } else if (comment > 0) {
+      if (ch === '(') comment++;
+      else if (ch === ')') comment--;
+    } else if (inQuote) {
+      word += ch;
+      if (ch === '"') inQuote = false;
+    } else if (ch === '"') {
+      word += ch;
+      inQuote = true;
+    } else if (ch === '(') {
+      flush();
+      comment = 1;
+    } else if (ch === ';') {
+      flush();
+      clauses.push([]);
+    } else if (/\s/.test(ch)) flush();
+    else word += ch;
+  }
+  flush();
+  return clauses;
+}
 
 /**
  * Whether the receiving provider confirmed that this mail comes from the From address's domain. Only the
@@ -268,7 +332,7 @@ const noComments = (h: string) => {
  * one of `trusted` or a host under it (RFC 8601 says a provider removes such headers that come from outside). Each
  * result counts only with the properties of its own clause: dmarc=pass for header.from, dkim=pass for header.d/i,
  * spf=pass for smtp.mailfrom, each for the From domain or a domain under it.
- * Of those, only the topmost with a dmarc, dkim or spf result counts (`headers` are in mail order, top first): the
+ * Of those, only the topmost with a dmarc, dkim or spf result (or "none") counts (`headers` are in mail order, top first): the
  * provider adds its verdict above the headers the mail came with, so one below it that names the provider was written
  * by the sender. iCloud and Fastmail write others (bimi, arc, x-csa) above their verdict.
  */
@@ -278,23 +342,24 @@ export function senderVerified(headers: string[], from: string, trusted: string[
   const under = (x: string, base: string) => x === base || x.endsWith(`.${base}`);
   const sameOrSub = (x: string) => x.includes('.') && d.includes('.') && (under(x, d) || under(d, x));
   for (const raw of headers) {
-    const [id, ...clauses] = noComments(raw).split(';').map((c) => c.trim());
-    const authserv = id.split(' ')[0];
+    const [id = [], ...clauses] = resultClauses(raw);
+    const authserv = id[0] ?? '';
     if (!trusted.some((t) => !isSuffix(t) && under(authserv, t))) continue;
-    if (!clauses.some((c) => /^(dmarc|dkim|spf)\b/.test(c))) continue;
-    for (const c of clauses) {
-      // The whole value up to the next space (a quoted one without its quotes), its domain after the last "@": a value
-      // with anything else in it (header.d=example.com_x.evil.test) is no domain, never its first part, and an empty
-      // one (''), so a header.d that is no domain does not fall back to header.i.
+    // A result of dmarc, dkim or spf, or "none" (RFC 8601: the provider checked nothing), is the provider's verdict.
+    if (!clauses.some((c) => /^(dmarc|dkim|spf)\b/.test(c[0] ?? '') || c[0] === 'none')) continue;
+    for (const [result = '', ...props] of clauses) {
+      // A property is a whole word of its own clause. Its value (a quoted one without its quotes), its domain after the
+      // last "@": a value with anything else in it (header.d=example.com_x.evil.test) is no domain, never its first
+      // part, and an empty one (''), so a header.d that is no domain does not fall back to header.i.
       const prop = (k: string) => {
-        const v = new RegExp(`(?:^|\\s)${k.replace('.', '\\.')}=("[^"]*"|\\S+)(?=\\s|$)`).exec(c)?.[1];
-        if (v === undefined) return undefined;
-        const dom = v.replace(/^"(.*)"$/, '$1').replace(/^.*@/, '');
+        const w = props.find((x) => x.startsWith(`${k}=`));
+        if (w === undefined) return undefined;
+        const dom = w.slice(k.length + 1).replace(/^"(.*)"$/, '$1').replace(/^.*@/, '');
         return /^[a-z0-9.-]+$/.test(dom) ? dom : '';
       };
-      if (/^dmarc=pass\b/.test(c) && sameOrSub(prop('header.from') ?? '')) return true;
-      if (/^dkim=pass\b/.test(c) && sameOrSub(prop('header.d') ?? prop('header.i') ?? '')) return true;
-      if (/^spf=pass\b/.test(c) && sameOrSub(prop('smtp.mailfrom') ?? '')) return true;
+      if (result === 'dmarc=pass' && sameOrSub(prop('header.from') ?? '')) return true;
+      if (result === 'dkim=pass' && sameOrSub(prop('header.d') ?? prop('header.i') ?? '')) return true;
+      if (result === 'spf=pass' && sameOrSub(prop('smtp.mailfrom') ?? '')) return true;
     }
     // Checks on first trusted header did not confirm the sender. headers further down cannot overrule it.
     return false;
@@ -307,7 +372,8 @@ export function isAutomatic(mail: Pick<ParsedMail, 'headers'>, from: string): bo
   const h = (k: string) => String(mail.headers.get(k) ?? '').toLowerCase();
   if (h('auto-submitted') && h('auto-submitted') !== 'no') return true;
   if (/^(bulk|list|junk|auto_reply)$/.test(h('precedence'))) return true;
-  if (h('list-id') || h('list-unsubscribe') || h('x-autoreply') || h('x-autorespond') || mail.headers.has('x-auto-response-suppress') && /all|oof|autoreply/.test(h('x-auto-response-suppress'))) return true;
+  // mailparser keeps every List-* header under one key, `list`.
+  if (mail.headers.has('list') || h('list-id') || h('list-unsubscribe') || h('x-autoreply') || h('x-autorespond') || mail.headers.has('x-auto-response-suppress') && /all|oof|autoreply/.test(h('x-auto-response-suppress'))) return true;
   return /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply)@/i.test(from);
 }
 
@@ -408,7 +474,11 @@ export function emailLink(person: string | null): EmailStatus {
 export function setEmailAllow(person: string | null, ids: unknown): EmailStatus {
   const list = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x ?? '').trim());
   if (list.some((x) => !isAddress(x))) throw new Error('Type email addresses, like you@example.com.');
-  files.write(person, { allow: [...new Set(list.map(lower))] });
+  const allow = [...new Set(list.map(lower))];
+  // The chat's reply address follows the list: an address taken off it gets nothing more (scheduled runs included)
+  // until an allowed address writes.
+  const { to } = files.read(person);
+  files.write(person, { allow, ...(to && !allow.includes(lower(to)) ? { to: null, thread: null } : {}) });
   return emailStatus(person);
 }
 

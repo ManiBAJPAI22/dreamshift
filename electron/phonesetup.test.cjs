@@ -152,7 +152,7 @@ test('Hetzner from the phone: token only to the provider, nothing kept with it, 
   const made = JSON.parse(p.seen.find((r) => r.method === 'POST' && r.url.endsWith('/v1/servers')).body);
   assert.ok(made.user_data.includes(`TASKDESK_CLAIM=${p.saved.setup.claim}`));
   assert.ok(made.user_data.includes('TASKDESK_UPDATE_CHANNEL=beta'));
-  assert.deepEqual(p.saved.setup.server, { provider: 'hetzner', id: '4711', name: 'taskdesk', ip: '203.0.113.9', consoleUrl: 'https://console.hetzner.com/projects' });
+  assert.deepEqual(p.saved.setup.server, { provider: 'hetzner', id: '4711', name: 'dreamshift', ip: '203.0.113.9', consoleUrl: 'https://console.hetzner.com/projects' });
   assert.deepEqual(p.saved.created.map((e) => [e.provider, e.id]), [['hetzner', '4711']]);
   assert.equal(p.saved.pending, null);
   assert.equal(p.last('watch').view.phase, 'waiting');
@@ -164,7 +164,8 @@ test('Hetzner from the phone: token only to the provider, nothing kept with it, 
   const code = `taskdesk://join?control=${encodeURIComponent(`https://${host}`)}&target=taskdesk%3A80&key=${'k'.repeat(48)}`;
   report = await claim.seal({ v: 1, id: t.id, seq: 3, server: { ip: '203.0.113.9', meshHost: host, provider: 'hetzner' }, steps: [{ id: 'join', status: 'done' }], join: { code, until: Date.now() + 600_000 } }, keys);
   await until('the join code', () => p.last('join'), 5000);
-  assert.deepEqual({ ...p.last('join') }, { type: 'join', code, control: host, ip: '203.0.113.9' });
+  // A server this flow created joins at once (`auto`): the person already chose it and paid for it.
+  assert.deepEqual({ ...p.last('join') }, { type: 'join', code, control: host, ip: '203.0.113.9', auto: true });
 
   // Joined: the setup and the server leave the lists.
   p.send({ type: 'forget', joined: true });

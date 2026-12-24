@@ -47,6 +47,42 @@ struct ListDelta: Decodable {
     static let prefix = Data(#"{"changed""#.utf8)
 }
 
+/// The push stream's `tasks` with the change inline (server/mobilestream.ts, `?list=<ETag>`): what changed since the
+/// list `from` names, and the ETag of the list after it. The app takes it only onto exactly that list (Store.streamList).
+struct ListChange: Decodable, Equatable {
+    var etag: String
+    var from: String
+    var changed: [TaskItem] = []
+    var gone: [String] = []
+
+    /// The event's data; nil for the plain signal (`{}`) or data it cannot read (the app then loads the list).
+    static func parse(_ data: String) -> ListChange? {
+        guard data.hasPrefix(#"{"etag""#) else { return nil }
+        return try? JSONDecoder().decode(ListChange.self, from: Data(data.utf8))
+    }
+
+    var delta: ListDelta { ListDelta(changed: changed, gone: gone) }
+
+    init(etag: String, from: String, changed: [TaskItem] = [], gone: [String] = []) {
+        self.etag = etag; self.from = from; self.changed = changed; self.gone = gone
+    }
+
+    init(from decoder: Decoder) throws {
+        enum K: String, CodingKey { case etag, from, changed, gone }
+        let c = try decoder.container(keyedBy: K.self)
+        etag = try c.decode(String.self, forKey: .etag)
+        from = try c.decode(String.self, forKey: .from)
+        changed = try c.decodeIfPresent([TaskItem].self, forKey: .changed) ?? []
+        gone = try c.decodeIfPresent([String].self, forKey: .gone) ?? []
+    }
+
+    /// Two ETags name the same list (a weak and a strong form of one tag count as the same).
+    static func same(_ a: String, _ b: String) -> Bool {
+        func bare(_ t: String) -> Substring { t.hasPrefix("W/") ? t.dropFirst(2) : Substring(t) }
+        return bare(a) == bare(b)
+    }
+}
+
 extension ListDelta {
     init(from decoder: Decoder) throws {
         enum K: String, CodingKey { case changed, gone }
@@ -98,7 +134,7 @@ struct TaskItem: Codable, Identifiable, Equatable {
     /// What the session runs on now, always: "Sonnet 5.5 · Auto", "Opus 5.5", "glm-5.4 · OpenRouter".
     var modelText: String? {
         guard let m = model, !m.isEmpty else { return nil }
-        let names = ["opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "haiku": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2", "auto": "Automatic"]
+        let names = ["opus": "Opus 5.5", "sonnet": "Sonnet 5.5", "claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6", "haiku": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2", "auto": "Automatic"]
         let name = names[m] ?? ModelNames.name(m) ?? String(m.split(separator: "/").last ?? Substring(m))
         let provNames = ["openrouter": "OpenRouter", "codex": "Codex", "antigravity": "Antigravity"]
         let base = (provider != nil && provider != "claude") ? "\(name) · \(provNames[provider!] ?? provider!)" : name
@@ -186,6 +222,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var previews: [TaskPreview]?
     /// All local browser pages of this task, preferring `localBrowserPages` and falling back to legacy `previews`.
     var effectiveLocalBrowserPages: [TaskPreview] { localBrowserPages ?? previews ?? [] }
+    /// The newest of Dreamshift's own Settings pages the agent opened for this chat: it opens over the chat once
+    /// (SettingsAsk.swift). Older servers leave it out.
+    var settingsAsk: SettingsAsk.Ask?
     /// Waiting for room (server/placement.ts): neither the server nor the person's computer has room; Start now
     /// (POST /api/tasks/:id/start-now) starts it on the server.
     var placeWait: PlaceWait?
@@ -247,7 +286,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var isReminded: Bool { (remindAt ?? 0) > Date().timeIntervalSince1970 * 1000 }
     var isWorkflow: Bool { !(workflow?.jobs.isEmpty ?? true) }
     /// Archive on a Bot sends it back to Bots; on a task with a schedule back to Scheduled (web/view.ts archiveKey).
-    var archiveLabel: String { (bot != nil && channel == nil) ? "Back to Bots" : isWorkflow ? "Back to Scheduled" : "Archive" }
+    var archiveLabel: String { isStandingBot ? "Back to Bots" : isWorkflow ? "Back to Scheduled" : "Archive" }
+    /// A Bot of its own (not a messenger chat): Archive on it is Back to Bots and never ends it (server bots.ts backToBots).
+    var isStandingBot: Bool { bot != nil && channel == nil }
 
     /// The list the task belongs in: the rule of web/view.ts (web, Mac app and the server's push), written again here.
     /// The cases both must pass: web/view.cases.json (web/view.test.ts, ios/DreamshiftTests/ViewTests.swift).
@@ -264,7 +305,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
         if let remindAt, remindAt > now { return .reminders }
         if needsYou { return .input }
         // A reply to read (a run or an answer with something for the person) shows under Needs input until Archive.
-        if isWorkflow && !(status == "input" && pending == "reply") { return .workflows }
+        // A Bot that is not ended counts like a schedule even without routines: it wakes by itself (a scan, a message),
+        // and Archive on it is Back to Bots (web/view.ts viewOf, rule 5).
+        if (isWorkflow || bot != nil) && !(status == "input" && pending == "reply") { return .workflows }
         return .input
     }
 
@@ -332,6 +375,10 @@ struct Issue: Codable, Hashable, Identifiable {
     var activity: [IssueActivity]? = nil
     var ext: IssueSource? = nil
     var remind: [Int]? = nil
+    /// Waits for (docs/todos.md): the ids of the to-dos it waits for.
+    var blockedBy: [String]? = nil
+    /// Let an agent do it once every blocker is done (the server starts its chat).
+    var agentWhenReady: Bool? = nil
 }
 struct IssueGroup: Codable, Hashable, Identifiable { var id: String; var name: String; var color: String; var key: String; var shared: Bool? }
 struct IssueLabel: Codable, Hashable { var name: String; var color: String }
@@ -547,6 +594,11 @@ struct CommandItem: Codable, Hashable { var label: String; var command: String; 
 
 /// An approval card's page: `done` is when Dreamshift saw its `check` answer OK (then the card closed by itself);
 /// `expires` when the site's request ends, `expired` when Dreamshift saw it end (the page has nothing to approve then).
+/// A card's watch (server/cardwatch.ts): when Dreamshift saw the step work and answered the card.
+struct CardWatchInfo: Codable, Equatable, Hashable {
+    var done: Double?
+}
+
 struct ApprovalInfo: Codable, Equatable, Hashable {
     var url: String
     var label: String?
@@ -617,8 +669,13 @@ struct ChatEvent: Codable, Identifiable, Equatable {
     /// The agent closed the question card because it no longer applies: why.
     var closed: String?
     var nextSteps: [NextStep]?
+    /// A done card's next steps are alternatives (report_done `one_of`): no tick boxes, one is started.
+    var oneOf: Bool?
     var todos: [TodoItem]?
+    /// A done card's picked next step, or a proposal's picked option (its folded line shows it, web/dock.ts foldLine).
     var chosen: Int?
+    /// Dreamshift watches whether the card's step worked (server/cardwatch.ts): `done` once it saw it work.
+    var watch: CardWatchInfo?
     /// Several next steps picked at once (`chosen` is the first of them).
     var chosenMany: [Int]?
     @LossyString var action: String? = nil
@@ -949,6 +1006,10 @@ struct LoginConnector: Codable, Equatable, Identifiable {
     /// The stored keys it uses, as secret ids (`service/name`).
     var keys: [String]?
     var email: String?
+    /// Its account name (linear-work → work) and whether Rename gives it another one (every connector but GitHub's
+    /// one sign-in and a sign-in still on the phone; server/logins.ts).
+    var account: String?
+    var canRename: Bool?
     /// "Sign in again on the server" goes with a code the server gets (a Microsoft account; POST /api/logins/device).
     var codeLogin: Bool?
     /// Its level (free, approval, never) and the levels it can have today (server/logins.ts `levelOf`).
@@ -1031,7 +1092,9 @@ struct Me: Codable, Equatable {
     var namesInAppLanguage: Bool? // new tasks are named in the app's language (the web's Settings › Sessions › New tasks); nil: the server does not send it yet, the switch stays hidden
     var brandRevealed: Bool? // v0.6.0 rebrand reveal completion (BrandReveal.swift)
     var caps: MeCaps? // what the server has set up (server/caps.ts); nil from an older server
+    var hub: String? // this server's own name ("Janik's server", server/servername.ts): the saved server's name in the switcher; nil off a server or from an older one
     var meshSwitch: MeshSwitchFacts? // admins: the server's automatic switch to the Dreamshift network (server/meshswitch.ts, ServerInfo.meshNotice)
+    var sharedChats: Bool? // a shared server's one-time notice is still open: teammates read your chats, their messages wait for your OK (server/teammatemsg.ts, ServerInfo.sharedChatsNotice)
     /// The mic shows: voice input is on and speech to text works on the server (caps.dictation). nil fields (an older
     /// server) count as yes, as before.
     /// The mic: voice input on, and speech to text somewhere: on this phone (Apple's, the default where it has it) or
@@ -1260,7 +1323,7 @@ struct Pairing: Equatable {
         return URL(string: "http://\(host):\(port)")
     }
     /// Where the phone is paired, for texts (the network's host).
-    var label: String { mesh.map { "\($0.controlHost) (Dreamshift network)" } ?? "\(host):\(port)" }
+    var label: String { mesh.map { "\($0.controlHost) (\(tr("Dreamshift network")))" } ?? "\(host):\(port)" }
     /// The demo ("Try the demo"): `DemoURLProtocol` answers every call from Demo.swift, nothing leaves the phone.
     var isDemo: Bool { host == Demo.host }
     /// A pairing of an older build that went straight to host:port (over Tailscale, which Dreamshift no longer uses):
@@ -1628,6 +1691,11 @@ struct API {
                 } else {
                     if mesh != nil { MeshNet.answered() }
                     if http.value(forHTTPHeaderField: "X-Taskdesk-Idempotent") == "1" { SendKeys.serverDedups = true }
+                    // An update installs or the service stops in a moment (server/serverupdate.ts restartHeader): while
+                    // it is away the offline note says so calmly (RestartNotice), also when the push stream is down.
+                    if let restart = http.value(forHTTPHeaderField: "X-Dreamshift-Restart"), restart == "update" || restart == "restart" {
+                        await MainActor.run { RestartNotice.note(update: restart == "update") }
+                    }
                     if !read { SendKeys.answered(method, first.url?.path ?? "", first.httpBody) }
                     return (data, http)
                 }
@@ -1733,6 +1801,22 @@ struct API {
         return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
+    /// One query parameter value, percent-encoded so `+`, `&`, `=`, `#`, and `?` survive Node's `URLSearchParams`.
+    static func queryPart(_ s: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    /// A path with query items encoded for Node's `URLSearchParams` (a bare `+` becomes `%2B` instead of a space).
+    static func queryPath(_ base: String, items: [URLQueryItem]) -> String {
+        var c = URLComponents()
+        c.path = base
+        c.queryItems = items.isEmpty ? nil : items
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return c.string ?? base
+    }
+
     /// A request's path for the error log (ErrorLog, bug reports): without its query.
     static func logPath(_ path: String) -> String { String(path.split(separator: "?", maxSplits: 1).first ?? Substring(path)) }
 
@@ -1807,8 +1891,8 @@ struct API {
         }
         return try JSONDecoder().decode(ArchivePage.self, from: await send(path, timeout: 15))
     }
-    func events(_ id: String, folded: Bool = false) async throws -> [ChatEvent] {
-        try JSONDecoder().decode([ChatEvent].self, from: await send("/api/tasks/\(id)/events\(folded ? "?folded=1" : "")"))
+    func events(_ id: String, folded: Bool = false, limit: Int? = nil) async throws -> [ChatEvent] {
+        try Self.chatPage(await send(Self.eventsPath(id, folded: folded, limit: limit))).events
     }
     /// One tool step's raw JSON input for "Copy the input as JSON" (mobile.ts slimEvents omits large inputs).
     func toolInput(_ taskId: String, eventId: String) async throws -> String {
@@ -1819,14 +1903,30 @@ struct API {
     }
     /// The chat's poll: `etag` is the chat the view has; nil `events` means it did not change (a 304 without a body, the
     /// usual answer while nothing happens), so the phone neither downloads nor decodes the whole chat every 2.5 s.
-    func events(_ id: String, etag: String?, folded: Bool = false) async throws -> (events: [ChatEvent]?, etag: String?) {
-        let r = try await exchange("/api/tasks/\(id)/events\(folded ? "?folded=1" : "")", ifNoneMatch: etag)
-        if r.notModified { return (nil, r.etag ?? etag) }
-        return (try Perf.interval("chat decode") { try JSONDecoder().decode([ChatEvent].self, from: r.data) }, r.etag)
+    /// `limit`: only the chat's end, that many events (the server brings its open cards and decision stacks along);
+    /// `older` says how many events are before it (0: the whole chat). A Bot's whole chat was 20 MB at every change.
+    func events(_ id: String, etag: String?, folded: Bool = false, limit: Int? = nil) async throws -> (events: [ChatEvent]?, etag: String?, older: Int) {
+        let r = try await exchange(Self.eventsPath(id, folded: folded, limit: limit), ifNoneMatch: etag)
+        if r.notModified { return (nil, r.etag ?? etag, 0) }
+        let page = try Perf.interval("chat decode") { try Self.chatPage(r.data) }
+        return (page.events, r.etag, page.older)
+    }
+    static func eventsPath(_ id: String, folded: Bool, limit: Int?) -> String {
+        let q = [folded ? "folded=1" : nil, limit.map { "limit=\($0)" }].compactMap { $0 }
+        return "/api/tasks/\(id)/events" + (q.isEmpty ? "" : "?" + q.joined(separator: "&"))
+    }
+    /// A page (`{events, older}`) or the whole chat as a plain list (no `limit`, or a server from before pages).
+    static func chatPage(_ data: Data) throws -> (events: [ChatEvent], older: Int) {
+        struct Page: Decodable { var events: [ChatEvent]; var older: Int? }
+        if data.first == UInt8(ascii: "{") {
+            let p = try JSONDecoder().decode(Page.self, from: data)
+            return (p.events, p.older ?? 0)
+        }
+        return (try JSONDecoder().decode([ChatEvent].self, from: data), 0)
     }
     /// The hidden events of one server-folded finished turn (loaded on demand when the user expands the fold).
     func foldEvents(_ id: String, fold: String) async throws -> [ChatEvent] {
-        let q = fold.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fold
+        let q = API.queryPart(fold)
         return try JSONDecoder().decode([ChatEvent].self, from: await send("/api/tasks/\(id)/events?fold=\(q)"))
     }
     /// The person's projects and which chat is in which (Projects.swift). Older servers answer 404: then nil.
@@ -1925,8 +2025,7 @@ struct API {
     /// Ready providers the person can switch a limited chat onto (web/limitOffers.ts, GET /api/providers?offersFor=...).
     func limitOffers(for provider: String?, away: Bool) async throws -> [LimitOffer] {
         struct Resp: Decodable { var offers: [LimitOffer]? }
-        let cur = (provider?.isEmpty == false ? provider! : "claude")
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "claude"
+        let cur = API.queryPart(provider?.isEmpty == false ? provider! : "claude")
         let path = "/api/providers?offersFor=\(cur)&away=\(away ? "1" : "0")"
         return try JSONDecoder().decode(Resp.self, from: await send(path, timeout: 20)).offers ?? []
     }
@@ -1994,6 +2093,12 @@ struct API {
     /// Remove a connector from the server (its level and sealed sign-in go with it).
     func kitRemove(_ name: String) async throws {
         _ = try await send("/api/connectors/remove", method: "POST", body: ["name": name], timeout: 60)
+    }
+    /// Give a connector its account name, the same for every connector: linear → linear-work, "" back to linear
+    /// (POST /api/connectors/rename). Its sign-in, keys and level stay. Returns the new name.
+    func kitRename(_ name: String, account: String) async throws -> String {
+        struct R: Decodable { var name: String }
+        return try JSONDecoder().decode(R.self, from: await send("/api/connectors/rename", method: "POST", body: ["name": name, "account": account], timeout: 60)).name
     }
     /// One page of the connector catalog (docs/connectors-catalog.md): `query` from `CatalogRules.query`
     /// (GET /api/connectors/catalog?q=&source=&kind=&category=&cursor=).
@@ -2315,6 +2420,8 @@ struct API {
     func meshJoin(_ kind: String) async throws -> MeshJoin { try JSONDecoder().decode(MeshJoin.self, from: await send("/api/mesh/join", method: "POST", body: ["kind": kind], timeout: 20)) }
     /// The admin closed the "now uses the Dreamshift network" notice (server/meshswitch.ts): kept per person, gone on every app.
     func meshSwitchSeen() async throws { _ = try await send("/api/mesh/switch-seen", method: "POST", body: [:]) }
+    /// Closes a shared server's one-time notice on all the person's devices (GET /api/me `sharedChats`).
+    func sharedChatsSeen() async throws { _ = try await send("/api/me/shared-chats-seen", method: "POST", body: [:]) }
     /// "Connect from my phone": an invite for the computer whose QR code held `claim` and its public `key`
     /// (Pairing.addComputer): the server seals it to that key, hands it to the computer and answers only that it went
     /// out. An error is the server's sentence.
@@ -2346,13 +2453,14 @@ struct API {
     /// `note`: "option + note", the person's own text along with a picked option (server asks.ts withNote).
     /// `voice`: the id of a recording from `voice(wav:)`; `text` is then only the typed part (may be empty).
     /// `voiceText`: the recording is dictated text sent before it was ready (a plain message, no audio).
-    func reply(_ id: String, text: String, mode: String = "continue", askId: String? = nil, note: String? = nil, voice: String? = nil, voiceText: Bool = false) async throws {
+    /// `key`: the reply's own Idempotency-Key, the same on every try (MessageOutbox); nil: `perform` picks one (SendKeys).
+    func reply(_ id: String, text: String, mode: String = "continue", askId: String? = nil, note: String? = nil, voice: String? = nil, voiceText: Bool = false, key: String? = nil) async throws {
         var body: [String: Any] = ["text": text, "mode": mode]
         if let askId { body["askId"] = askId }
         if let note, !note.isEmpty { body["note"] = note }
         if let voice { body["voice"] = voice }
         if voice != nil, voiceText { body["voiceText"] = true }
-        _ = try await send("/api/tasks/\(id)/reply", method: "POST", body: body)
+        _ = try await send("/api/tasks/\(id)/reply", method: "POST", body: body, key: key)
     }
 
     func previewGoalTracking(_ id: String, goalId: String) async throws -> BotTrackingPreview {
@@ -2362,6 +2470,14 @@ struct API {
 
     func action(_ id: String, _ name: String, body: [String: Any] = [:]) async throws {
         _ = try await send("/api/tasks/\(id)/\(name)", method: "POST", body: body)
+    }
+
+    /// A file path tapped in the chat (ChatPath, web/chatpath.ts): the server checks it and serves it in the local
+    /// browser (server/openpath.ts), and keeps it in the chat's pages; throws when it cannot (404: not found there).
+    func openPath(_ id: String, path: String) async throws -> TaskPreview {
+        struct Reply: Decodable { var page: TaskPreview }
+        let tid = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try JSONDecoder().decode(Reply.self, from: await send("/api/tasks/\(tid)/open-path", method: "POST", body: ["path": path], timeout: 30)).page
     }
 
     struct StackSnapshot: Decodable, Equatable {
@@ -2430,7 +2546,7 @@ struct API {
 
     func subfolders(_ dir: String) async throws -> [String] {
         struct Response: Decodable { let folders: [String] }
-        let query = dir.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let query = API.queryPart(dir)
         return try JSONDecoder().decode(Response.self, from: await send("/api/folders/sub?dir=\(query)")).folders
     }
 
@@ -2489,10 +2605,8 @@ struct API {
     /// `before`: dictation into a box: the box's text before the new text, for the clean-up.
     func voice(wav: Data, key: String? = nil, before: String = "") async throws -> VoiceUpload {
         if API.viewOnly { throw APIError.viewOnly }
-        var q = URLComponents()
-        q.path = "/api/voice"
-        q.queryItems = [URLQueryItem(name: "lang", value: "auto")] + (before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [URLQueryItem(name: "before", value: String(before.suffix(1500)))])
-        let path = q.string ?? "/api/voice?lang=auto"
+        let items = [URLQueryItem(name: "lang", value: "auto")] + (before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [URLQueryItem(name: "before", value: String(before.suffix(1500)))])
+        let path = API.queryPath("/api/voice", items: items)
         let (data, resp) = try await perform({
             guard var r = request(path, method: "POST") else { return nil }
             r.setValue("audio/wav", forHTTPHeaderField: "content-type")
@@ -2529,10 +2643,7 @@ struct API {
     }
 
     func mediaRequest(_ path: String) -> URLRequest? {
-        var c = URLComponents()
-        c.path = "/media"
-        c.queryItems = [URLQueryItem(name: "path", value: path)]
-        return c.string.flatMap { request($0) }
+        request(API.queryPath("/media", items: [URLQueryItem(name: "path", value: path)]))
     }
 
     /// A voice message's recording, to play it in the chat (server voice.ts, `/media?voice=<id>`).

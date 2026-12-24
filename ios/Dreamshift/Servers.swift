@@ -100,6 +100,18 @@ enum Servers {
         if let m = s.mesh, let data = try? JSONEncoder().encode(m) { d.set(data, forKey: "mesh") } else { d.removeObject(forKey: "mesh") }
     }
 
+    /// Names a saved server with the name the server gives itself (GET /api/me `hub`), so the switcher shows
+    /// "Janik's server" instead of its host. Returns whether the list changed.
+    @discardableResult
+    static func rename(_ id: String, to name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = all
+        guard !name.isEmpty, let i = list.firstIndex(where: { $0.id == id }), list[i].name != name, list[i].name != "Demo" else { return false }
+        list[i].name = name
+        save(list)
+        return true
+    }
+
     /// Takes the server out of the list with its token and join key, and moves "current" by `remove`'s rule.
     /// Returns the new current id (nil: none left, or none was current).
     @discardableResult

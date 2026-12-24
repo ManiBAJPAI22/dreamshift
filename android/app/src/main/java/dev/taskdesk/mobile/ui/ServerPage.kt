@@ -103,12 +103,12 @@ fun appBuild(context: android.content.Context): Long = runCatching {
 /** The saved servers for a switcher (Settings › Environments, the task list's top bar): their labels (Servers.labels), the
  *  current one and what a pick does. */
 class ServerChoice(val entries: List<Entry>, val current: String?, val onSwitch: (String) -> Unit, val onAdd: () -> Unit) {
-    class Entry(val id: String, val label: String, val host: String)
+    class Entry(val id: String, val label: String, val host: String, val name: String = "")
     val currentLabel: String? get() = entries.firstOrNull { it.id == current }?.label
 
     companion object {
         fun of(list: List<ServerEntry>, current: String?, onSwitch: (String) -> Unit, onAdd: () -> Unit) =
-            ServerChoice(list.zip(Servers.labels(list.map { it.saved })).map { (e, l) -> Entry(e.id, l, e.host) }, current, onSwitch, onAdd)
+            ServerChoice(list.zip(Servers.labels(list.map { it.saved })).map { (e, l) -> Entry(e.id, l, e.shownHost, e.name) }, current, onSwitch, onAdd)
     }
 }
 

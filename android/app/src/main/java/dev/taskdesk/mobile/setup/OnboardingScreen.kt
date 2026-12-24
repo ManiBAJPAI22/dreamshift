@@ -27,7 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,7 +68,7 @@ import dev.taskdesk.mobile.tr
 import dev.taskdesk.mobile.ui.BotAvatarState
 import dev.taskdesk.mobile.ui.BotFace
 import dev.taskdesk.mobile.ui.LocalPalette
-import dev.taskdesk.mobile.ui.providerColor
+import dev.taskdesk.mobile.api.CatalogEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -101,19 +103,9 @@ object Onboarding {
     }
 }
 
-/** P2's four choices (web/TourModel.tsx CHOICES). OpenRouter's "a model on this computer" is the server's here. */
-private class ModelChoice(val id: String, val label: String, val note: String?)
-
-private val CHOICES = listOf(
-    ModelChoice("claude", "Claude", "Pro or Max plan."), // i18n-ignore: names; the notes are translated where they show
-    ModelChoice("codex", "ChatGPT", "Plus or Pro plan."), // i18n-ignore: names; the notes are translated where they show
-    ModelChoice("antigravity", "Google Gemini", null), // i18n-ignore: names; the notes are translated where they show
-    ModelChoice("openrouter", "OpenRouter", "Pay per use, or free with Ollama or LM Studio."), // i18n-ignore: names; the notes are translated where they show
-)
-
 /**
  * The setup wizard after the join (docs/phone-setup.md "After the join"): P1 the name and the use, P2 the AI account
- * (required on a server), P3 GitHub (only when Also for code), P7 the launch screen, driven by [SetupFlow] on a server
+ * (required on a server), P3 GitHub (only when Coding), P7 the launch screen, driven by [SetupFlow] on a server
  * ([SetupFlow.PHONE] with `onServer`), Back through its history. The server's tour (`/api/onboarding`) keeps each step;
  * a step done elsewhere moves the start on, and a tour finished elsewhere closes this screen.
  * `onFinish(task)`: the setup task's id (Start setup with my agent), or null (Look around first).
@@ -131,7 +123,7 @@ fun OnboardingScreen(api: Api, shared: Boolean, adds: Boolean, replay: Boolean =
     var view by remember { mutableStateOf<JsonObject?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf<String?>(null) }
     var started by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf<String?>(null) }
     // A replay's ticks start as they are now, so going through it changes nothing by itself (an untouched box would
@@ -190,9 +182,9 @@ fun OnboardingScreen(api: Api, shared: Boolean, adds: Boolean, replay: Boolean =
         }
     }
 
-    if (adding) {
-        BackHandler { adding = false }
-        dev.taskdesk.mobile.ui.AddAccountScreen(api, shared = shared, adds = adds, connectorsByDefault = true, onChanged = {}, onBack = { adding = false })
+    adding?.let { key ->
+        BackHandler { adding = null }
+        dev.taskdesk.mobile.ui.AddAccountScreen(api, shared = shared, adds = adds, connectorsByDefault = true, initialKey = key, onChanged = {}, onBack = { adding = null })
         return
     }
     val canBack = SetupFlow.canBack(flow)
@@ -260,7 +252,7 @@ fun OnboardingScreen(api: Api, shared: Boolean, adds: Boolean, replay: Boolean =
                     if (everyday || dev) mark("use", "done", mapOf("everyday" to everyday, "dev" to dev)) else mark("use", "skip")
                     forward(SetupFlow.Answers(dev = dev))
                 }
-                "model" -> ModelScreen(api, onAdd = { adding = true }) { done ->
+                "model" -> ModelScreen(api, onAdd = { adding = it }) { done ->
                     scope.launch {
                         runCatching { send(mapOf("step" to "model", "action" to "done")) }
                             .onSuccess { done(null); forward() }
@@ -294,7 +286,7 @@ private fun HelloScreen(known: String, everydayAt: Boolean = false, devAt: Boole
     Text(tr("What will you use Dreamshift for? Pick one or both."), color = p.ink, fontWeight = FontWeight.SemiBold)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Tick(everyday, tr("Everyday work"), tr("Email, documents, research, websites."), monogram = "Aa") { everyday = it } // i18n-ignore: monogram
-        Tick(dev, tr("Also for code"), tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › App can change it."), monogram = "</>") { dev = it } // i18n-ignore: symbol
+        Tick(dev, tr("Coding"), tr("Agents work in your GitHub repositories. Turns on the developer view."), monogram = "</>") { dev = it } // i18n-ignore: symbol
     }
     Primary(tr("Continue")) { onNext(typed, everyday, dev) }
 }
@@ -345,25 +337,23 @@ private fun Tick(on: Boolean, title: String, about: String, monogram: String? = 
     }
 }
 
-private fun modelMonogram(id: String): String = when (id) {
-    "claude" -> "C" // i18n-ignore: brand monogram
-    "codex" -> "AI" // i18n-ignore: brand monogram
-    "antigravity" -> "G" // i18n-ignore: brand monogram
-    else -> "OR" // i18n-ignore: brand monogram
-}
-
 /**
- * P2: the AI account, required on a server (no Skip). Claude and OpenRouter connect here (Settings › AI providers' add
- * flow); ChatGPT and Google Gemini sign in with a terminal on the server, so this screen says where (PHONE_WHY
- * "model:signin") and goes on once a model is connected: it checks every few seconds.
+ * P2: the AI account, required on a server (no Skip), from the provider catalog (TourModel, the same groups as the web's
+ * tour): "With your plan", "Pay per use or on this server" and "More agents". Every pick opens Settings › AI
+ * providers' add flow on that entry; this screen goes on once a model is connected: it checks every few seconds.
  */
 @Composable
-private fun ModelScreen(api: Api, onAdd: () -> Unit, onContinue: ((String?) -> Unit) -> Unit) {
+private fun ModelScreen(api: Api, onAdd: (String) -> Unit, onContinue: ((String?) -> Unit) -> Unit) {
     val p = LocalPalette.current
     var pick by rememberSaveable { mutableStateOf("claude") }
     var ready by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    var catalog by remember { mutableStateOf<List<CatalogEntry>?>(null) }
+    var agentsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        catalog = runCatching { api.providerCatalog().entries }.getOrNull()?.takeIf { it.isNotEmpty() } ?: TourModel.FALLBACK
+    }
     LaunchedEffect(Unit) {
         while (true) {
             val providers = runCatching { api.providers() }.getOrNull()
@@ -372,34 +362,66 @@ private fun ModelScreen(api: Api, onAdd: () -> Unit, onContinue: ((String?) -> U
             delay(3_000)
         }
     }
-    WizardTitle(if (ready) tr("Your AI account is connected") else tr(SetupFlow.screen("model").title))
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CHOICES.forEach { c ->
-            Choice(
-                on = pick == c.id,
-                title = c.label,
-                sub = c.note?.let { tr(it) },
-                monogram = modelMonogram(c.id),
-                tint = providerColor(c.id),
-            ) { pick = c.id }
+    WizardTitle(
+        if (ready) tr("Your AI account is connected") else tr(SetupFlow.screen("model").title),
+        if (ready) null else tr("Use a plan you already pay for. You can add more later in Settings › AI providers."),
+    )
+    if (ready) {
+        note?.let { Text(it, color = p.danger) }
+        Primary(tr("Continue"), busy = sending) {
+            sending = true; note = null
+            onContinue { err -> sending = false; note = err }
         }
+        return
     }
-    when (pick) {
-        "claude" -> OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text(tr("Sign in with Claude")) }
-        "openrouter" -> OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text(tr("Add key")) }
-        else -> Surface(shape = RoundedCornerShape(12.dp), color = p.bubble, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (pick == "codex") tr("Sign in with ChatGPT") else tr("Sign in with Google"), color = p.ink, fontWeight = FontWeight.SemiBold)
-                Text(tr("Its sign-in runs in a terminal on your server. Sign in from the desktop app or a browser in Settings › AI providers; this screen goes on once it is connected."), color = p.ink, style = MaterialTheme.typography.bodyMedium)
+    val entries = catalog
+    if (entries == null) {
+        SkeletonRows(4)
+        return
+    }
+    val groups = TourModel.choices(entries)
+    val chosen = entries.firstOrNull { it.entryId == pick } ?: entries.first()
+    @Composable
+    fun row(e: CatalogEntry) = Choice(
+        on = pick == e.entryId,
+        title = e.label,
+        sub = tr(e.short ?: e.hint).takeIf { it.isNotEmpty() },
+        badge = if (e.kind == "claude") tr("Recommended") else null,
+        logoKey = TourModel.logoKey(e),
+    ) { pick = e.entryId }
+    @Composable
+    fun group(title: String, list: List<CatalogEntry>) {
+        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = p.inkMuted, modifier = Modifier.padding(top = 4.dp))
+        list.forEach { row(it) }
+    }
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        group(tr("With your plan"), groups.plan)
+        if (groups.pay.isNotEmpty()) group(tr("Pay per use or on this server"), groups.pay)
+        if (groups.agentCount > 0) {
+            Row(
+                Modifier.toggleable(value = agentsOpen, role = Role.Button, onValueChange = { agentsOpen = it }).padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(if (agentsOpen) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = p.ink, modifier = Modifier.size(dev.taskdesk.mobile.ui.IconSize.inline))
+                Text(tr("More agents ({n})", "n" to groups.agentCount), color = p.ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (agentsOpen) groups.agents.forEach { part ->
+                Text(if (part.open) tr("Open source") else part.vendors.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                part.entries.forEach { row(it) }
             }
         }
     }
-    if (!ready) Busy(tr("Waiting for a connected AI account…"))
-    note?.let { Text(it, color = p.danger) }
-    Primary(tr("Continue"), enabled = ready, busy = sending) {
-        sending = true; note = null
-        onContinue { err -> sending = false; note = err }
+    val go = when (val g = TourModel.go(chosen.kind, chosen.agent, chosen.label)) {
+        TourModel.Go.Continue -> tr("Continue")
+        is TourModel.Go.Signin -> when (chosen.kind) {
+            "claude" -> tr("Sign in with Claude")
+            "codex" -> tr("Sign in with ChatGPT")
+            "antigravity" -> tr("Sign in with Google")
+            else -> tr("Sign in with {name}", "name" to g.name)
+        }
     }
+    Primary(go) { onAdd(chosen.entryId) }
 }
 
 /** P3: GitHub by device code (POST /api/github/login, then GET /api/github/login/<id> for the one-time code). */

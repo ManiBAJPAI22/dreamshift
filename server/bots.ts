@@ -8,6 +8,21 @@ import { botDirOf, slugOf, type BotDataDir } from '../web/botdir.ts';
 import { instantOf, wallOf } from '../web/wallclock.ts';
 import { clip } from '../web/imagerefs.ts';
 
+/**
+ * A Bot of its own (not a messenger chat): Archive never ends it. Only End Bot (`archive` with `endJobs: true`, the Bot
+ * menu and Bot settings, with Undo) does; an archived Bot without routines is an ended one (web/TaskRow.tsx isEndedBot,
+ * the Ended Bots section) and its other wake-ups (Server Security's scan, a message) skip it.
+ */
+export const standingBot = (t: { bot?: unknown; channel?: unknown }) => !!t.bot && !t.channel;
+
+/**
+ * Archive on a standing Bot's chat, from any place (a row, a swipe, E, the done card, Needs you, the Inbox, a push, a
+ * teammate, an agent's task_action) is Back to Bots: idle with nothing to read, so it leaves Chats and Needs you and
+ * keeps waking up (web/view.ts viewOf lists an idle Bot in Bots). An open card stops counting until the Bot's next
+ * turn, as for an archived task with a schedule (store.ts `closing`).
+ */
+export const backToBots = () => ({ status: 'input' as const, pending: null, remindAt: null, asking: false });
+
 /** Optional AI usage limit (provider-agnostic across all AI engines; off by default).
  *  `subscription`: percentage of the owner's weekly subscription capacity (`1..100`).
  *  `spend`: actual pay-per-use API dollar spend per calendar month (`0.5..100000`). */

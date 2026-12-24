@@ -45,6 +45,32 @@ test('keys with a modifier do not count for a plain-key hint', () => {
   assert.equal(st.per.archive, undefined);
 });
 
+test('a shifted letter is another action, not the hint key', () => {
+  const s = mem();
+  for (let i = 0; i < LIMITS.learned; i++) {
+    onKey(s, key('A', { shiftKey: true }));
+    onKey(s, key('E', { shiftKey: true }));
+    onKey(s, key('X', { shiftKey: true }));
+  }
+  const st = readState(s);
+  assert.equal(st.per.quote, undefined);
+  assert.equal(st.per.archive, undefined);
+  assert.equal(st.per.stop, undefined);
+  assert.equal(onMouse(s, 'quote', 0), true);
+});
+
+test('a shifted arrow or a modified ? is another action, not the hint key', () => {
+  const s = mem();
+  for (let i = 0; i < LIMITS.learned; i++) {
+    onKey(s, key('ArrowRight', { shiftKey: true }));
+    onKey(s, key('?', { metaKey: true }));
+  }
+  const st = readState(s);
+  assert.equal(st.per.next, undefined);
+  assert.equal(st.per.help, undefined);
+  assert.equal(onMouse(s, 'next', 0), true);
+});
+
 test('off on this device: no hints', () => {
   const s = mem();
   s.setItem(OFF_KEY, '0');

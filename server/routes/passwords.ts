@@ -1,5 +1,7 @@
 // Dreamshift's own password manager (server/pwstore.ts, docs/passwords.md): Settings › Passwords and keys.
-//   GET  /api/passwords                     { available, vaults, formats, phone, computers, viewer, connected }
+//   GET  /api/passwords                     { available, vaults, formats, phone, computers, viewer, connected, connectGuides }
+//                                           connectGuides: step-by-step guides for connecting 1Password, Bitwarden or
+//                                           KeePassXC, with their pitfalls (server/pwguides.ts), for the agent that walks the person through it
 //   GET  /api/passwords/switch              { phone, viewer, computers }: the one-time switch to the bound key
 //   POST /api/passwords/switch-phone        { mac }: a push to the person's phone that opens linking that computer again
 //                                           (the switch's last step; the person only)
@@ -44,6 +46,7 @@ import { FORMATS, type ImportFormat, parseImport } from '../pwimport.ts';
 import { OWN_FILES, WIN_FILE, readWindowsFile, recycleWindowsFile } from '../winfile.ts';
 import { checkMoveItems, copyConnected, createVault, deleteItem, deleteVault, generatePassword, importItems, itemsOf, moveItem, moveItems, overviewOf, putItem, renameVault, restoreItem, revealItem, itemCode, setLevel, splitSuggestionsOf, stopSync, storedVaults, syncDue, macShareNeeds } from '../pwstore.ts';
 import { computerLabel } from '../../web/device.ts';
+import { CONNECT_GUIDES, GUIDE_RULES } from '../pwguides.ts';
 
 // What an agent may do here (the setup agent makes the person's first vault, only while there is none, and imports into it, after the person said
 // yes on its card). It only adds: a vault, items, an import. Deleting, renaming, a lower level, revealing and copying
@@ -198,6 +201,8 @@ export function register(router: Router) {
           available: true,
           vaults: overviewOf(p),
           formats: FORMATS,
+          // How to connect a password manager, step by step (pwguides.ts): read by agents, not shown in the app.
+          connectGuides: { rules: GUIDE_RULES, managers: CONNECT_GUIDES },
           phone: !!phoneKeyOf(p),
           // The person's computers as devices of their own (computersView).
           computers: computersView(p, here),
@@ -227,6 +232,22 @@ export function register(router: Router) {
       }
       if (method !== 'POST' || parts.length !== 3) return json(res, 404, { error: 'Not found' });
       const what = parts[2];
+      // An agent that wants a secret is pointed to the tool that uses it without showing it: card_fill for a card.
+      if (byAgent(ctx) && (what === 'reveal' || what === 'code')) {
+        const b = await readBody(req, 64 * 1024).catch(() => ({}) as Record<string, unknown>);
+        let kind: string | undefined;
+        try {
+          kind = itemsOf(p, b.slug).find((i) => i.id === b.id)?.kind;
+        } catch {
+          // no such vault: the general answer
+        }
+        return json(res, 403, {
+          error:
+            kind === 'card'
+              ? "Agents never see a card's number or code. Pay with card_fill: it types the card into the payment form after the person's approval (card_list lists the cards)."
+              : 'Only the person sees a secret, in Settings › Passwords and keys. Agents sign in with login_fill and login_otp, pay with card_fill (card_list lists the cards), and save and change logins with login_change.',
+        });
+      }
       if (byAgent(ctx) && !AGENT_OK.has(what)) return json(res, 403, { error: 'Only the person does that, in Settings › Passwords and keys. Agents save and change logins with login_change.' });
       const body = await readBody(req, 45 * 1024 * 1024);
       // An agent adds; changing an item is login_change (which keeps the old values).

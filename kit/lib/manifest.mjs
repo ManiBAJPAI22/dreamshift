@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CONFIG_DIR, KIT, readJson, slug } from './util.mjs'
 import { profileDir } from './profiles.mjs'
+import { packageKey } from './popularity.mjs'
 
 export const META = 'dev.dreamshift/connector'
 export const SCHEMA = 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json'
@@ -99,7 +100,9 @@ export function checkServerJson(j, { origin = 'team', file } = {}) {
         }
       }
       if (meta.keys !== undefined && (!isObj(meta.keys) || !Object.entries(meta.keys).every(([n, k]) => UPPER.test(n) && isObj(k) && Object.keys(k).every(f => ['label', 'help', 'url', 'shared'].includes(f)) && (k.url === undefined || /^https:\/\/\S+$/.test(k.url))))) no('_meta.keys: { NAME: { label, help, url (https), shared } }')
-      if (meta.accounts !== undefined && meta.accounts !== true && meta.accounts !== false && !(isObj(meta.accounts) && UPPER.test(meta.accounts.env ?? '') && Object.keys(meta.accounts).length === 1)) no('_meta.accounts: true, or { env: NAME } (the env that pins the account address)')
+      // Several accounts are no switch: every connector with a sign-in takes them (server/connectorcatalog.ts
+      // takesAccounts). `accounts` only names the env that pins one account's address (Google, Microsoft).
+      if (meta.accounts !== undefined && !(isObj(meta.accounts) && UPPER.test(meta.accounts.env ?? '') && Object.keys(meta.accounts).length === 1)) no('_meta.accounts: { env: NAME } (the env that pins the account address); every connector with a sign-in takes several accounts without it')
       if (meta.thisMachine !== undefined) {
         const t = meta.thisMachine
         if (origin !== 'builtin') no('_meta.thisMachine: only Dreamshift setups')
@@ -431,10 +434,10 @@ export function publisherOf(registryName) {
  */
 const CATEGORY_WORDS = [
   ['money', /\b(payments?|invoices?|invoicing|accounting|bank(ing)?|stripe|paypal|finance|financial|expenses?|billing|crypto|wallet|ledger)\b/],
-  ['sales', /\b(crm|sales|leads?|hubspot|salesforce|pipedrive|marketing|email campaigns?|newsletter|ads|advertising|seo|customer support|customer service|support tickets?|help ?desk)\b/],
+  ['sales', /\b(crm|sales|leads?|hubspot|salesforce|pipedrive|zendesk|intercom|freshdesk|marketing|email campaigns?|newsletter|ads|advertising|seo|customer support|customer service|support tickets?|help ?desk|help ?center)\b/],
   ['code', /\b(github|gitlab|bitbucket|git|code|coding|repos?|repository|repositories|pull requests?|ci|cd|devops|sentry|debug(ging)?|ide|npm|pypi|compiler|lint)\b/],
   ['cloud', /\b(aws|azure|gcp|google cloud|cloudflare|vercel|netlify|kubernetes|k8s|docker|terraform|serverless|hosting|deploy(ments?)?|infrastructure|dns)\b/],
-  ['data', /\b(databases?|sql|postgres(ql)?|mysql|mongodb|redis|supabase|bigquery|snowflake|analytics|data warehouse|spreadsheets?|csv|metrics|vector|monitoring|observability|logs|logging|dashboards?|traces|tracing)\b/],
+  ['data', /\b(databases?|sql|postgres(ql)?|mysql|mongodb|redis|supabase|bigquery|snowflake|analytics|data warehouse|spreadsheets?|csv|metrics|vector|monitoring|observability|logs|logging|dashboards?|traces|tracing|pagerduty|datadog|grafana|incidents?|on ?call)\b/],
   ['tasks', /\b(tasks?|todos?|issues?|tickets?|projects?|jira|linear|asana|trello|clickup|kanban|sprints?)\b/],
   ['design', /\b(design|figma|canva|images?|photos?|videos?|graphics|ui|ux|diagrams?|illustrations?)\b/],
   ['web', /\b(browser|web search|search engine|scrap(e|ing|er)|crawl(er|ing)?|websites?|urls?|news|weather|maps?)\b/],
@@ -504,14 +507,19 @@ export function fromRegistry(serverJson, opts = {}) {
    * input is secret. Returns null when an optional part has no value (the argument is then left out).
    */
   const template = (value, defs, { secret = false, optional = false } = {}) => {
-    let open = false
-    const out = String(value).replace(/\{([A-Za-z0-9_.-]+)\}/g, (_, x) => {
+    const s = String(value)
+    if (optional) {
+      for (const [, x] of s.matchAll(/\{([A-Za-z0-9_.-]+)\}/g)) {
+        if (origin === 'builtin' && BUILTIN_PLACEHOLDERS.includes(x)) continue
+        const d = defs?.[x] ?? {}
+        if (d.default == null && d.isRequired !== true) return null
+      }
+    }
+    return s.replace(/\{([A-Za-z0-9_.-]+)\}/g, (_, x) => {
       if (origin === 'builtin' && BUILTIN_PLACEHOLDERS.includes(x)) return `\${${x}}`
       const d = defs?.[x] ?? {}
-      if (optional && d.default == null && d.isRequired !== true) open = true
       return secret || d.isSecret ? key(keyName(x), d) : variable(up(x), d)
     })
-    return open ? null : out
   }
   const remotes = Array.isArray(server.remotes) ? server.remotes : []
   const remote = remotes.find(r => r?.type === 'streamable-http') ?? remotes.find(r => r?.type === 'sse')
@@ -617,13 +625,19 @@ export function fromRegistry(serverJson, opts = {}) {
   const repository = isObj(server.repository) && typeof server.repository.url === 'string' && /^https:\/\/\S+$/.test(server.repository.url) ? server.repository.url : undefined
   const websiteUrl = typeof server.websiteUrl === 'string' && /^https?:\/\/\S+$/.test(server.websiteUrl) ? server.websiteUrl : undefined
   const thisMachine = origin === 'builtin' && (meta.thisMachine === true || !!machine)
+  const publisher = publisherOf(name)
   const m = {
     id,
     title,
     about: String(server.description ?? '').slice(0, 300),
-    publisher: publisherOf(name),
+    publisher,
     ...(icon ? { icon } : {}),
-    category: CATEGORIES.includes(meta.category) ? meta.category : categoryOf(`${title} ${name.split('/')[1] ?? ''} ${server.description ?? ''}`),
+    category: CATEGORIES.includes(meta.category)
+      ? meta.category
+      : [
+          categoryOf(`${title} ${name.split('/')[1] ?? ''} ${publisher.domain ?? ''}`),
+          categoryOf(server.description ?? ''),
+        ].find(c => c !== 'other') ?? 'other',
     registryName: name,
     ...(server.version ? { version: String(server.version) } : {}),
     ...(websiteUrl ? { websiteUrl } : {}),
@@ -632,7 +646,6 @@ export function fromRegistry(serverJson, opts = {}) {
     server: s,
     auth,
     ...(vars.size ? { vars: [...vars.values()] } : {}),
-    ...(meta.accounts ? { accounts: true } : {}),
     ...(isObj(meta.accounts) && UPPER.test(meta.accounts.env ?? '') ? { account: { env: meta.accounts.env } } : {}),
     ...(thisMachine ? { thisMachine: true } : {}),
     ...(thisMachine && strings(meta.platforms) && meta.platforms.length ? { platforms: meta.platforms.filter(x => PLATFORMS.includes(x)) } : {}),
@@ -658,9 +671,9 @@ export function currentEntry(item) {
 export function sameServer(a, b) {
   const ua = bare(a?.server?.url).toLowerCase()
   if (ua && ua === bare(b?.server?.url).toLowerCase()) return true
-  const pa = a?.server?.package
-  const pb = b?.server?.package
-  return !!pa?.name && !!pb?.name && pa.type === pb.type && pa.name === pb.name
+  // packageKey reads a PyPI name as PyPI does (case insensitive, - _ . are one), so Workspace_MCP is workspace-mcp.
+  const pa = packageKey(a?.server?.package)
+  return !!pa && pa === packageKey(b?.server?.package)
 }
 
 /** Whether a manifest can run for a person whose connectors run on `platform` (Node's `process.platform`): never an

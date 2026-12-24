@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountOf, antigravityErrorStatus, cannotRunText, catalogExisting, claudeCannotRun, defaultKeyName, firstWorking, inferProvider, pickKey, probeAntigravity, refusedModel, takesCap, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
+import { accountOf, antigravityErrorStatus, cannotRunText, catalogExisting, claudeCannotRun, defaultKeyName, dropModelNotice, firstWorking, inferProvider, pickKey, probeAntigravity, refusedModel, takesCap, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
 
 const claude: Provider = { id: 'claude', kind: 'claude', name: 'Claude', models: ['opus', 'sonnet'] };
 const openrouter: Provider = { id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', models: ['moonshotai/kimi-k3.1-pro', 'shared/model'] };
@@ -21,6 +21,38 @@ test('every provider hint has its German, Spanish and French text on the web, th
     if (!info.hint || /Taskdesk/.test(info.hint)) continue;
     for (const [where, table] of tables) assert.ok(table[info.hint], `${kind}: no ${where} text for "${info.hint}"`);
   }
+});
+
+test('the welcome tour\'s short hints of the catalog have German, Spanish and French on the web, the iPhone and Android', async () => {
+  const fs = await import('node:fs');
+  const { providerCatalog } = await import('./providers.ts');
+  const shorts = new Set(providerCatalog().map((e) => e.short).filter((s): s is string => !!s));
+  // Both words for a local model (this computer, this server) and every agent's line, also when this machine is the other one.
+  shorts.add('Free models on this computer.').add('Free models on this server.');
+  const { AGENTS } = await import('./acpagents.ts');
+  for (const a of AGENTS) shorts.add(a.short);
+  for (const [lang, mod, name] of [['de', '../web/i18n/de/server.ts', 'DE_SERVER'], ['es', '../web/i18n/es/server.ts', 'ES_SERVER'], ['fr', '../web/i18n/fr/server.ts', 'FR_SERVER']] as const) {
+    const tables: [string, Record<string, string>][] = [
+      [`web ${lang}`, (await import(mod))[name]],
+      [`iPhone ${lang}`, JSON.parse(fs.readFileSync(new URL(`../ios/Dreamshift/i18n/i18n-${lang}-server.json`, import.meta.url), 'utf8'))],
+      [`Android ${lang}`, JSON.parse(fs.readFileSync(new URL(`../android/app/src/main/assets/i18n/${lang}-server.json`, import.meta.url), 'utf8'))],
+    ];
+    for (const s of shorts) for (const [where, table] of tables) assert.ok(table[s], `no ${where} text for "${s}"`);
+  }
+});
+
+test('the catalog offers an agent to the tour only when it is here or Dreamshift can install it (a pin with its release day)', async () => {
+  const fs = await import('node:fs');
+  const { providerCatalog } = await import('./providers.ts');
+  const pins = JSON.parse(fs.readFileSync(new URL('../deploy/acp-agents.json', import.meta.url), 'utf8')).agents as Record<string, { published?: string | null }>;
+  const agents = providerCatalog().filter((e) => e.kind === 'acp');
+  assert.ok(agents.length > 5);
+  for (const e of agents) {
+    assert.equal(e.installable, !!e.installed || !!pins[e.agent ?? '']?.published, e.agent);
+    assert.ok(e.short, `${e.agent} has a short line`);
+  }
+  const main = providerCatalog().filter((e) => e.kind !== 'acp');
+  for (const e of main) assert.ok(e.short, `${e.kind} has a short line`);
 });
 
 test('a model-only task uses the one provider that offers the model', () => {
@@ -199,6 +231,15 @@ test('the model Claude Code refused, from either form of its error (#1600)', () 
   assert.equal(refusedModel("There's an issue with the selected model (llama3.2:3b). It may not exist or you may not have access to it."), 'llama3.2:3b');
   for (const e of [null, undefined, '', 'Claude Code process exited with code 1', 'API Error: 529 overloaded', 'The agent wrote about the selected model in a file.'])
     assert.equal(refusedModel(e), null, String(e));
+});
+
+test("Claude Code's notice for a listed Claude model it does not know yet is not why a turn failed", () => {
+  const exit = 'Claude Code process exited with code 1';
+  const notice = (m: string) => `[claude-code:unrecognized_model] {"model":"${m}","query_source":"sdk"}`;
+  assert.equal(dropModelNotice(`${exit}. stderr: ${notice('claude-opus-5-6')}`), exit);
+  assert.equal(dropModelNotice(`${exit}. stderr: ${notice('claude-opus-5-6')}\nError: EACCES: permission denied`), `${exit}. stderr: Error: EACCES: permission denied`);
+  // A model nobody lists is still a refused one.
+  for (const e of [`${exit}. stderr: ${notice('gemma4:e4b')}`, exit, 'API Error: 529 overloaded']) assert.equal(dropModelNotice(e), e);
 });
 
 test('plain words for a model Claude Code cannot run: which model, why, where to pick another (#1600)', () => {

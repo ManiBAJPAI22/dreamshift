@@ -51,7 +51,8 @@ await new Promise<void>((r) => model.listen(0, '127.0.0.1', r));
 const store = await import('./store.ts');
 const providers = await import('./providers.ts');
 const { cancelQueued, isRunning, send, stop } = await import('./runner.ts');
-const p = providers.addProvider({ kind: 'ollama', name: 'Loop', baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}`, models: ['mock'] });
+// LM Studio: an OpenAI-compatible local server (Ollama runs on its own native API, ollamaloop.test.ts).
+const p = providers.addProvider({ kind: 'lmstudio', name: 'Loop', baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}`, models: ['mock'] });
 
 after(() => void model.close());
 

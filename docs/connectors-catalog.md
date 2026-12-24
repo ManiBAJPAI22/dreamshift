@@ -58,7 +58,8 @@ the computers it runs on, `darwin`, `linux`, `win32`; without it every one), `re
 `why: "more-power"` the registry entry it beats, `beats` (or `null`).
 
 An `{UPPER_SNAKE}` variable of our setups and team files is the key's name in the vault as it is. A registry entry's
-keys, and those of a server.json from an address, get names of their own: `MCP_`, the entry's id, then the variable
+keys (the entries of an added team registry too: they are read as registry entries, only labeled `team`, and their
+`_meta` is not read), and those of a server.json from an address, get names of their own: `MCP_`, the entry's id, then the variable
 (`MCP_NOTION_API_KEY`); no setup or team file may name a key starting with `MCP_`, so an entry from outside never reads
 a key that one of ours or the team's uses and Connect asks for it. Names never change once people stored keys under
 them.
@@ -113,11 +114,14 @@ A team file may not use the `dev.dreamshift` namespace, `thisMachine` or an `acc
 a registry entry's replaces that entry.
 
 **A registry entry that is the same server as a setup or a team file** (the same remote address or the same npm or
-PyPI package) is left out; the setup takes its place, its GitHub stars and its featured spot.
+PyPI package) is left out; the setup takes its place and its GitHub stars.
 
 ## Popularity
 
-Every entry has `popularity`, a number from 0 to 1, the larger of two parts (`kit/lib/popularity.mjs`, the one rule):
+Every entry has `popularity`, a number from 0 to 1 (`kit/lib/popularity.mjs`, the one rule). What counts is how
+much the **service** behind an entry is used (Gmail, Outlook, Slack, Notion), not how many stars its MCP server has:
+`popularity = 0.8 × reach + 0.2 × usage` (`REACH_WEIGHT`). Stars and downloads only order entries of about equal reach,
+and the entries without a service behind them (a developer tool on `io.github.*`), which come after the known services.
 
 - **usage**: how much the MCP server itself is used. Its repository's GitHub stars, log-scaled
   (`log10(1 + stars) / 5.5`, 1 at about 316,000 stars) and its package's monthly downloads (`log10(1 + downloads) / 8`,
@@ -134,8 +138,17 @@ Every entry has `popularity`, a number from 0 to 1, the larger of two parts (`ki
   from the address of an unverified entry. A subdomain counts as its parent (`mcp.figma.com` → figma.com), but never a
   shared host (`*.vercel.app`, `*.workers.dev`, `*.github.io` …) or a public second level (`co.uk`).
   **One reach per domain**: when several entries get their reach from the same domain (Microsoft 365 and a dozen
-  `com.microsoft/…` servers), only the most used of them keeps it (the highest usage; on a tie a setup or team file,
-  then a GitHub entry); the others rank by their usage alone. Their `rank` stays visible.
+  `com.microsoft/…` servers), only the most popular of them keeps it, with the reach it has (see Minimum use: a
+  vendor's hosted server with its whole reach comes before a barely used server with half of it; with the same reach
+  the most used one); on a tie the higher usage, then a setup or team file, then a GitHub entry. The others rank by
+  their usage alone. Their `rank` stays visible. A setup can name the
+  product's own domain as its `serviceDomain` so it does not compete with the vendor's other servers (Microsoft 365:
+  office.com, while `com.microsoft/…` servers such as Azure share microsoft.com).
+  **Minimum use**: a big domain alone does not lift a server nobody uses. When an entry's own stars or downloads are
+  known and both stay under the floor (`USAGE_FLOOR`: 100 stars, 10,000 downloads a month), it keeps only half its
+  reach (`LOW_USAGE_REACH`, `lowUsage`): a 16-star Wix server or a 29-star Stack Overflow one comes after Notion,
+  Zapier and monday.com. An entry with no numbers of its own (a vendor's hosted server without a repository or
+  package, Zoom, Asana) keeps its whole reach.
 
 The service keeps the top 100,000 of the Majestic Million in `<data>/connector-domain-ranks.txt` (one domain per line,
 about 1.4 MB). Once a week it asks `https://downloads.majestic.com/majestic_million.csv` with the list's Last-Modified (else its
@@ -147,26 +160,6 @@ instead: Majestic's columns (`GlobalRank`, `Domain`), `rank,domain` lines, or on
 
 The Majestic Million is published by Majestic-12 Ltd under
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); Dreamshift uses its ranks, unchanged, to order the catalog.
-
-## Featured
-
-`kit/featured.json` is an ordered list of registry names and setup ids, ranked by the service's reach. The rule (also
-in the file):
-
-- **Eligible**: entries with real MCP usage, at least 100 GitHub stars or 10,000 downloads a month of their own
-  repository or package (a setup through its own repository or package, `FEATURED_FLOOR` in `kit/lib/popularity.mjs`).
-  A remote vendor server with neither of its own qualifies when GitHub's MCP Registry lists it.
-- **Order**: the reach of the service behind it (its domain's rank in the Majestic Million, one reach per domain, see
-  Popularity), ties by usage. Never a pick because we use it ourselves; a server a setup replaces is that setup.
-- **Length**: the file holds the top 15. The service shows the first 10 (`FEATURED_SIZE`) that can run for the person:
-  an `unsupported` entry, or a `thisMachine` setup whose `platforms` leave out the computer the person's connectors run
-  on (the service's own: a Mac, Windows or Linux computer, or the server), is skipped and the next one comes up. The
-  phones' "Connect a service" list does the same.
-
-`node kit/scripts/featured-suggest.mjs` prints this ranking from the live data. The catalog sends featured entries in
-the file's order; a registry name a setup replaces is that setup, an item that is not there (yet) is skipped.
-`kit/test/featured.test.mjs` refuses repeats and malformed items. Only `featured` follows this rule: the main list keeps
-its order by popularity.
 
 ## The catalog API
 
@@ -188,7 +181,6 @@ official entry with its repository, remote address or package. Setups and team e
   "facets": { "source": { "dreamshift": 25, "team": 0, "github": 1380, "registry": 95310 },  // always these four
               "kind": { "oauth": 610, "key": 420, "none": 380, "oauth-app": 5, "account": 3 },
               "category": { "code": 310 } },
-  "featured": [ /* entries, only on the first page without q */ ],
   "entries": [ /* 50 */ ],
   "next": "50",                         // the next cursor, or null
   "indexing": false                     // true until the service has its first index
@@ -231,8 +223,11 @@ GitHub). A registry or team icon, or a GitHub owner avatar, is fetched once by t
 `/connector-icons/<sha256 of the URL>.<png|svg>` (only URLs the catalog named, https only, at most 256 KB, image types
 only, SVG with `content-security-policy: default-src 'none'`). The phone apps load the same addresses.
 
-The phone apps' "Connect a service" (`GET /api/logins` `catalog`) and the setup agent's brief take the featured entries
-and our setups the same way (`server/connectorpicks.ts`).
+The phone apps' "Connect a service" (`GET /api/logins` `catalog`) and the setup agent's brief take the 10 most popular
+entries that can run for the person (setups, team and GitHub entries; a `thisMachine` setup for another computer is
+skipped and the next one comes up) and our setups (`server/connectorpicks.ts`, `topRows` in `server/connectorcatalog.ts`).
+Their data starts with the service (the domain ranks too), so a fresh install's short list goes by popularity, not
+by GitHub stars alone; the setup agent's brief, written once, waits up to 8 seconds for GitHub's list and the ranks.
 
 The connect task's brief, `GET /api/connectors/prompt?id=&name=&failed=` → `{ prompt }` (`server/connectprompt.ts`,
 read only, an agent may read it): `id` is any id the person's catalog shows (a setup, a team entry from their kit, a
@@ -265,9 +260,49 @@ Details of the server (`server/routes/connectorcatalog.ts`):
 - `connected` of a registry entry: the kit's `list --json` names its `registryName` or its remote address (`url`).
 
 Every app shows the same form from the entry's `auth` and `vars`: one field per key (secure input, the help line, a
-link to the key page), one per var, the account name for services with `accounts`, the level (Fills at once / Asks you
+link to the key page), one per var, the account name (see Several accounts), the level (Fills at once / Asks you
 / Never for agents) and two buttons: **Connect** and **Do it for me** (the agent brief, `GET /api/connectors/prompt`,
 built the same way for every service).
+
+## Several accounts
+
+Every connector that reaches an account of the person takes more than one, each under a name of its own: a second
+Slack workspace, another Linear team, a client's Notion, a second Google address. One rule for all of them, with no
+switch in a manifest: `accounts` is true for an entry that signs in or takes a key (`auth.kind` key, oauth, cimd,
+oauth-app or account); false for one with nothing to sign in to (a second copy would be the same), a `thisMachine`
+setup and GitHub (one sign-in for git, gh and its connector). `takesAccounts` in `server/connectorcatalog.ts`; the
+apps only read `accounts`. A manifest's `_meta.accounts` only names the env that pins one account's address
+(`{ "env": "USER_GOOGLE_EMAIL" }`); `true` is refused.
+
+- A connector's name is its service plus an optional account: `linear`, `linear-acme` (the kit's `account`). Which
+  connectors belong to a service the kit decides by origin (`madeFrom`: the same recipe, registry entry or address),
+  never by name, so a foreign `slack-2` is no Slack account.
+- A connected entry with `accounts` keeps its row's outline button, "Add account" (else the "Connected" badge). Its
+  form asks for the account name and needs it: "Connected already as linear. Give this account a short name of its
+  own…". A first connector of a service keeps the service's name and asks for none, Google and Microsoft too (their
+  first account asks only for its address). One rule on every app: `accountRequired` (web/connectorBrowse.ts,
+  `CatalogRules` on the iPhone and Android).
+- Connect takes the name as typed and makes it the kit's (`accountName`: lower case, other characters as dashes,
+  "Big Client" → big-client; the apps send it the same way), adds with `--account <name>`: `linear-acme`, its own keys
+  (`LINEAR_API_KEY_ACME`, the kit's suffix), its own sign-in. The form names the service's keys (LINEAR_API_KEY);
+  Connect stores each as the account's own (`accountKey`) and a 400's `missing.keys` names them the form's way
+  (`serviceKey`).
+- The kit's plan names every connector of the service (`accounts`). Connect never saves over one that works, and
+  never gives a second account the plain name the first one left (`linear` free, `linear-work` connected): without a
+  name it answers 400 "It is connected already as linear-work. To add another account, give it a short name of its
+  own." with `missing.account` = those names, so every app opens the form with the name field, also for a pasted
+  address no catalog row knew. With a name that is taken: "You have an account named “acme” of it already". A
+  connector of exactly this name that needs the person (not signed in, key missing) is finished by a plain Connect as
+  before. `taskdesk add` follows the same rule on its own (it refuses and says `--account`).
+- Rename (Settings › Connectors, a row's menu, N on the row under the pointer; web, iPhone and Android alike):
+  `POST /api/connectors/rename { name, account }` gives the connector another account name (`linear` → `linear-work`,
+  "" back to `linear`; kit `taskdesk rename <name> --account <short name>`). Its sign-in, keys (name, level, vault)
+  and level stay; its folder rules, a failed sign-in, Inbox channels and scheduled chats that name it move along. Rows say `account` and `canRename` (every
+  connector but GitHub's one sign-in and a sign-in still on the phone).
+- "Do it for me" on a connected service: the brief (`others` in `connectPrompt`) says it is another account, asks the
+  person for a short name on a card and adds it with `--account <short name>`, never over the connected one.
+- Connected rows show the account: `linear-acme` → "Linear · acme" (`accountTitle` in `looksOf`); the phone apps'
+  rows show the connector's name.
 
 ## The Connectors page
 
@@ -276,9 +311,6 @@ One layout on every app, calm like the Settings lists (one idea per row, nothing
 - **Yours**: the connected connectors with their state (as today), each with its service's title and icon from the
   catalog (the first page's `connected` names; a name the catalog does not know keeps its name and first letter). The
   catalog below never repeats them as a group.
-- **Featured**: the label "Featured", one quiet line "Picked by Dreamshift from the most used MCP servers worldwide.",
-  then tiles (icon and name only, no state line) in one row that scrolls sideways and snaps to a tile. Entries that
-  are already connected are left out; with none left, the block is not shown. Hidden while a search or filter is on.
 - **Search** over the whole catalog (`/` focuses it): the placeholder "Search N connectors" (N = the facets' source
   counts summed); no separate total.
 - **Filters**: one row. First the category chips with counts ("All" first; one category at a time), then two chips at
@@ -288,7 +320,8 @@ One layout on every app, calm like the Settings lists (one idea per row, nothing
 - **Results**: "Popular" ("Results" with a search), in the server's order, a connected entry in its place with an ok
   badge "Connected" instead of the button; then, with a search, "Official MCP Registry" as its own group. A row: icon,
   name, its `about` as the second line (wraps, never cut); on the right at most stars (when present, small and
-  neutral, "48.2K") and the outline Connect button or the "Connected" badge. No source, publisher or sign-in kind on
+  neutral, "48.2K") and the outline Connect button, "Add account" on a connected entry that takes more than one
+  (Several accounts), or the "Connected" badge. No source, publisher or sign-in kind on
   rows: they are in the filter and the sheet. One click Connect only for an entry set up by Dreamshift or the team that
   asks nothing; any other opens its sheet first, and on a shared server it starts at "Asks you".
 - **Paste an address or a manifest**: adds by URL or manifest file.

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { packageKey, repoKey } from './connectorpopularity.ts';
 import { DATA_DIR } from './store.ts';
+import { clip } from '../web/imagerefs.ts';
 
 // v0.1: the official server.json shape with GitHub's facts in `_meta` (v0, which said `deprecation: true`, sent each
 // README twice).
@@ -66,7 +67,7 @@ export function githubEntry(item: unknown): GithubEntry | null {
   const packages = Array.isArray(s.packages) ? s.packages : [];
   return {
     name,
-    ...(str(x.display_name) ? { displayName: String(x.display_name).slice(0, 100) } : {}),
+    ...(str(x.display_name) ? { displayName: clip(String(x.display_name), 100) } : {}),
     stars: typeof x.stargazer_count === 'number' ? x.stargazer_count : null,
     org: x.is_in_organization === true,
     ...(str(x.pushed_at) ? { pushedAt: String(x.pushed_at) } : {}),
@@ -134,6 +135,10 @@ export class GithubList {
         if (this.due()) void this.refresh().catch(() => {});
       })
       .catch(() => {});
+  }
+  /** Whether the list is missing but still on its way (a fetch runs or is due; never off the network). */
+  pending(): boolean {
+    return !this.list.length && this.network() && (!!this.running || this.due());
   }
   due(): boolean {
     if (!this.network() || this.running) return false;

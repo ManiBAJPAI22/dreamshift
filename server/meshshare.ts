@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { relayStatus } from './relaystatus.ts';
 import net from 'node:net';
 import path from 'node:path';
 import { personHome } from './authz.ts';
@@ -16,6 +17,7 @@ import { getPerson } from './people.ts';
 import { DATA_DIR } from './store.ts';
 import { setAside } from './setaside.ts';
 import { LINK_SCHEME, canonicalLink } from '../web/deeplink.ts';
+import { clip } from '../web/imagerefs.ts';
 
 export const SHARE_PREFIX = '/s/';
 const SHARE_ID_RE = /^[a-f0-9]{12,32}$/;
@@ -48,10 +50,34 @@ const HOP_BY_HOP = new Set([
 ]);
 
 const STRIP_CREDENTIALS = new Set([
-  // Never forward Dreamshift identity / auth credentials to an upstream local dev server.
+  // Never forward Dreamshift identity / auth credentials to an upstream local dev server. The Cookie header goes on only
+  // as the app's own cookies (forwardHeaders `cookies`, appCookies).
   'authorization',
   'cookie',
 ]);
+
+/** Cookies of Dreamshift itself, never an app's: the desktop app's proxy secret (meshclient `SecretName`) and a sign-in's
+ *  return cookie (signinreturn.ts `cookieName`). A browser never sends them to a share's own origin; they are taken out by
+ *  name anyway. */
+const OWN_COOKIE = /^(x-taskdesk-net|tds_[0-9a-f]{16})$/i;
+
+/** The app's own cookies of a Cookie header: everything the browser keeps for the share's origin, without OWN_COOKIE. */
+export function appCookies(raw: string | string[]): string {
+  return (Array.isArray(raw) ? raw.join('; ') : raw)
+    .split(';')
+    .map((c) => c.trim())
+    .filter((c) => c && !OWN_COOKIE.test(c.split('=')[0].trim()))
+    .join('; ');
+}
+
+/** A share app's Set-Cookie without its Domain: the browser keeps the cookie for the share's own origin
+ *  (`<id>.share.*`) alone, so it never reaches Dreamshift's origin or another share. */
+export function hostOnlyCookie(line: string): string {
+  return line
+    .split(';')
+    .filter((part, i) => i === 0 || !/^\s*domain\s*=/i.test(part))
+    .join(';');
+}
 
 let cache: MeshShare[] | null = null;
 
@@ -294,7 +320,7 @@ export function createShare(opts: {
     }
   }
   const cleanPeople = [...new Set((opts.people ?? []).map((p) => String(p).trim()).filter((p) => p && p !== opts.owner))];
-  const label = String(opts.label ?? '').trim().slice(0, 120) || `Port ${opts.port}`;
+  const label = clip(String(opts.label ?? '').trim(), 120) || `Port ${opts.port}`;
   const list = load();
   const wantedId = opts.id && SHARE_ID_RE.test(opts.id) ? opts.id : null;
   // Dev servers match by deterministic ID (updating port in place if autoPort changes); manual shares reuse (owner, port).
@@ -372,7 +398,7 @@ export function deleteShare(id: string, person: string | null | undefined, multi
 export function forwardHeaders(
   inHeaders: http.IncomingHttpHeaders,
   port: number,
-  opts: { upgrade?: boolean } = {},
+  opts: { upgrade?: boolean; cookies?: boolean } = {},
 ): Record<string, string | string[]> {
   const connNamed = new Set(
     String(inHeaders.connection ?? '')
@@ -384,7 +410,11 @@ export function forwardHeaders(
   for (const [k, v] of Object.entries(inHeaders)) {
     if (v === undefined) continue;
     const low = k.toLowerCase();
-    if (STRIP_CREDENTIALS.has(low)) continue;
+    if (STRIP_CREDENTIALS.has(low)) {
+      const own = low === 'cookie' && opts.cookies ? appCookies(v) : '';
+      if (own) out.cookie = own;
+      continue;
+    }
     if (low.startsWith('x-taskdesk') || low.startsWith('tailscale-') || low.startsWith('x-forwarded-')) continue;
     if (!opts.upgrade && (HOP_BY_HOP.has(low) || connNamed.has(low))) continue;
     if (opts.upgrade && HOP_BY_HOP.has(low) && low !== 'connection' && low !== 'upgrade') continue;
@@ -410,11 +440,29 @@ export function shareUpstreamError(port: number, err: unknown): { status: number
 }
 
 /**
- * Proxies an authenticated HTTP request to `127.0.0.1:<share.port>`.
+ * How the proxies reach the shared port: 127.0.0.1 first and `::1` when that refuses, since some local servers (Vite,
+ * recent Node) listen only on `::1`. The address list is fixed here, never resolved through DNS or /etc/hosts.
+ */
+const LOOPBACK: Pick<net.TcpNetConnectOpts, 'host' | 'lookup' | 'autoSelectFamily'> = {
+  host: 'localhost',
+  autoSelectFamily: true,
+  lookup: (_host, _opts, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }]),
+};
+
+/** Response headers that act on a whole origin rather than one page; the same-origin fallback drops them. */
+const ORIGIN_WIDE = ['set-cookie', 'clear-site-data', 'strict-transport-security', 'alt-svc'];
+
+/**
+ * Proxies an authenticated HTTP request to `127.0.0.1:<share.port>` (or `[::1]:<share.port>`, see LOOPBACK).
  * - `prefix: false` (default on `<id>.share.*` origins): forwards paths directly at `/`.
  * - `prefix: true` (fallback `/s/<id>/`): rewrites root-relative redirects under `/s/<id>/`.
  * - `sandbox: true` (same-origin fallback on hosts without share subdomains): applies a strict CSP sandbox without
  *   `allow-same-origin` so scripts run in an opaque origin and cannot access Dreamshift's API or WebSocket.
+ * Cookies: on a share's own origin (web, desktop app, the phone listener) the app gets its own cookies back like in a
+ * normal browser: that origin's jar holds only this share's cookies (every Set-Cookie is made host-only, hostOnlyCookie),
+ * Dreamshift's own are taken out by name (appCookies) and the bearer token never goes on. The same-origin fallback
+ * (`sandbox`) runs on Dreamshift's origin, whose jar all fallback shares would share: no cookies either way there, and
+ * no other header that acts on the whole origin (ORIGIN_WIDE: Clear-Site-Data, HSTS, Alt-Svc).
  */
 export function proxyShare(
   req: http.IncomingMessage,
@@ -442,16 +490,20 @@ export function proxyShare(
   const upstreamPath = `${rest.startsWith('/') ? rest : `/${rest}`}${search}`;
   const up = http.request(
     {
-      hostname: '127.0.0.1',
+      ...LOOPBACK,
       port: share.port,
       method: req.method,
       path: upstreamPath,
-      headers: forwardHeaders(req.headers, share.port),
+      headers: forwardHeaders(req.headers, share.port, { cookies: !opts.sandbox }),
       timeout: 30_000,
     },
     (upRes) => {
       const headers: http.OutgoingHttpHeaders = { ...upRes.headers };
       for (const h of HOP_BY_HOP) delete headers[h];
+      // The fallback answers on Dreamshift's own origin: nothing the shared app sends may act on that whole origin
+      // (its cookies, its stored data and service worker, how browsers reach it), only on the sandboxed page.
+      if (opts.sandbox) for (const h of ORIGIN_WIDE) delete headers[h];
+      else if (headers['set-cookie']) headers['set-cookie'] = upRes.headers['set-cookie']!.map(hostOnlyCookie);
       // Rewrite root-relative redirects back under /s/<id>/ when serving on the prefixed fallback path.
       if (opts.prefix && typeof headers.location === 'string' && headers.location.startsWith('/') && !headers.location.startsWith('//')) {
         headers.location = `${SHARE_PREFIX}${share.id}${headers.location}`;
@@ -461,7 +513,7 @@ export function proxyShare(
         headers['content-security-policy'] = 'sandbox allow-forms allow-scripts';
       }
       headers['cache-control'] = headers['cache-control'] ?? 'no-store';
-      res.writeHead(upRes.statusCode ?? 502, headers);
+      res.writeHead(relayStatus(upRes.statusCode), headers);
       upRes.on('error', () => {
         if (!res.destroyed) res.destroy();
       });
@@ -499,7 +551,7 @@ export function proxyShare(
   req.pipe(up);
 }
 
-/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to `127.0.0.1:<share.port>` (e.g. Vite HMR). */
+/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to the shared port on loopback (LOOPBACK, e.g. Vite HMR). */
 export function proxyShareUpgrade(
   req: http.IncomingMessage,
   socket: import('node:stream').Duplex,
@@ -522,13 +574,13 @@ export function proxyShareUpgrade(
       return;
     }
   }
-  const headers = forwardHeaders(req.headers, share.port, { upgrade: true });
+  const headers = forwardHeaders(req.headers, share.port, { upgrade: true, cookies: true });
   const lines = [`${req.method || 'GET'} ${req.url || '/'} HTTP/1.1`];
   for (const [k, v] of Object.entries(headers)) {
     if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
     else lines.push(`${k}: ${v}`);
   }
-  const up = net.connect(share.port, '127.0.0.1', () => {
+  const up = net.connect({ ...LOOPBACK, port: share.port }, () => {
     up.write(`${lines.join('\r\n')}\r\n\r\n`);
     if (head.length) up.write(head);
     up.pipe(socket);

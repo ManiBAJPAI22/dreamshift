@@ -26,12 +26,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -104,7 +100,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Settings › Connectors › Connect a service: the whole catalog (docs/connectors-catalog.md "The Connectors page", the
- * chosen "list with filters" with the filters as chips): Featured tiles, a search over every source with its total and
+ * chosen "list with filters" with the filters as chips): a search over every source with its total and
  * pages, chips for source, sign-in kind and category with their counts, and the results, with a search the official MCP
  * Registry's apart after the others. Every source has the same neutral label and the same No guarantee note. An entry
  * opens its detail sheet with the connect form ([ConnectSheet]). The web's ConnectorCatalog and the iPhone's LoginsView
@@ -114,7 +110,7 @@ import kotlinx.coroutines.withContext
 class CatalogModel(private val api: Api, private val scope: CoroutineScope) {
     var query by mutableStateOf(CatalogQuery())
         private set
-    /** The first page of the current query (facets, Featured, total); null until it is there. */
+    /** The first page of the current query (facets, total); null until it is there. */
     var answer by mutableStateOf<CatalogAnswer?>(null)
         private set
     var entries by mutableStateOf<List<CatalogItem>>(emptyList())
@@ -195,28 +191,6 @@ internal fun LazyListScope.catalogSection(
     onAddress: (String) -> Unit,
 ) {
     val a = m.answer
-    // Featured: the top connectors not connected yet, as tiles that snap (hidden while a search or a filter is on).
-    val featured = CatalogRules.featured(a)
-    if (!m.query.filtered && (featured.isNotEmpty() || a == null)) {
-        item(key = "catalog-featured-head") {
-            // Right under "Connect a service": its label and line, without a second group gap.
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(tr("Featured"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = LocalPalette.current.ink)
-                Text(tr("Picked by Dreamshift from the most used MCP servers worldwide."), style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.inkFaint)
-            }
-        }
-        item(key = "catalog-featured") {
-            if (a == null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(4) { Column(Modifier.width(76.dp).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { Skeleton(width = 44.dp, height = 44.dp, radius = 10.dp); Skeleton(width = 52.dp, height = 10.dp) } }
-            } else {
-                val state = rememberLazyListState()
-                LazyRow(Modifier.fillMaxWidth(), state = state, contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start)) {
-                    items(featured, key = { it.id }) { e -> FeaturedTile(api, e) { onOpen(e, true) } }
-                }
-            }
-        }
-    }
     item(key = "catalog-search") {
         val p = LocalPalette.current
         var text by remember { mutableStateOf(m.query.q) }
@@ -335,18 +309,6 @@ private fun MenuChip(title: String, rows: List<Pair<String, Int>>, picked: Set<S
                 DropdownMenuItem(text = { Text(tr("Clear")) }, onClick = { open = false; onClear() })
             }
         }
-    }
-}
-
-@Composable
-private fun FeaturedTile(api: Api, e: CatalogItem, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Column(
-        Modifier.width(76.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick).padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        ConnectorIcon(api, e, 44.dp)
-        Text(e.title, style = MaterialTheme.typography.labelMedium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 

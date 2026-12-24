@@ -44,7 +44,11 @@ test('fuzz: never throws, a known icon, keys from the tables, vars are strings, 
   const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
   const keys = Object.keys(DE_SERVER);
   const words = ['Alice', 'a@example.com', 'usage limit', '', ' ', '🙂🙂', '{x}', 'by', ': ', '“q”', 'a, b', '\n', 'x'.repeat(5000)];
-  const fill = (k: string) => k.replace(/\{\w+\}/g, () => (rnd(3) ? words[rnd(words.length)] : keys[rnd(keys.length)]));
+  // A name used twice in a key ("{to} is connected now. … moved this task to {to}") gets one value, as the server fills it.
+  const fill = (k: string) => {
+    const got: Record<string, string> = {};
+    return k.replace(/\{(\w+)\}/g, (_, n: string) => (got[n] ??= rnd(3) ? words[rnd(words.length)] : keys[rnd(keys.length)]));
+  };
   const acts = [...Object.keys(ACT_ICONS), 'later', '', '__proto__', 'constructor'];
   for (let run = 0; run < 3000; run++) {
     const text = rnd(4) ? fill(keys[rnd(keys.length)]) : words[rnd(words.length)];

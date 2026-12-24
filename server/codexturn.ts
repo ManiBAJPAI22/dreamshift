@@ -311,6 +311,7 @@ export type AppServerSpawn = () => ChildProcess;
 type AppServerState = {
   lines: number;
   started: boolean;
+  threadId: string | null;
   steer: (text: string, clientUserMessageId?: string) => Promise<CodexSteerResult>;
 };
 
@@ -323,7 +324,7 @@ type AppServerState = {
  */
 export function appServerThread(spawnChild: AppServerSpawn, opts: AppServerTurnOptions) {
   const noTurn = async (): Promise<CodexSteerResult> => ({ ok: false, message: 'No active turn' });
-  const state: AppServerState = { lines: 0, started: false, steer: noTurn };
+  const state: AppServerState = { lines: 0, started: false, threadId: null, steer: noTurn };
   return {
     get lines() {
       return state.lines;
@@ -331,6 +332,10 @@ export function appServerThread(spawnChild: AppServerSpawn, opts: AppServerTurnO
     /** turn/start was accepted: from here on a failure is the turn's, not a reason to run it another way. */
     get started() {
       return state.started;
+    },
+    /** The thread the turn runs on, once Codex named it. */
+    get threadId() {
+      return state.threadId;
     },
     steer(text: string, clientUserMessageId?: string): Promise<CodexSteerResult> {
       return state.steer(text, clientUserMessageId);
@@ -561,6 +566,7 @@ async function* run(spawnChild: AppServerSpawn, opts: AppServerTurnOptions, inpu
       throw new Error(t.error.message || 'Codex could not open the thread.');
     }
     yield* mapper.feed(t);
+    state.threadId = mapper.threadId;
     if (own.length) {
       // Dreamshift's hooks check a Bot's level: a turn without them would run unchecked. The thread must list each one as
       // trusted, else the turn runs through exec (its flag trusts them).
@@ -596,6 +602,11 @@ async function* run(spawnChild: AppServerSpawn, opts: AppServerTurnOptions, inpu
     };
 
     while (currentInput !== null) {
+      // A stop while the next queued turn was being taken: that turn does not start.
+      if (signal?.aborted) {
+        await stop(true);
+        throw new Error('aborted');
+      }
       if (!firstTurn) mapper.resetTurn();
       const turn = yield* answer(request('turn/start', { threadId: mapper.threadId, input: [{ type: 'text', text: currentInput, text_elements: [] }] }), 120_000, 'turn/start');
       if (turn.error) {

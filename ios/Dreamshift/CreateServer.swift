@@ -24,7 +24,7 @@ final class PhoneSetupEngine: NSObject, ObservableObject, WKScriptMessageHandler
     @Published private(set) var watch: WatchState?
     /// The watch ended (joined elsewhere, expired, gone): its last view.
     @Published private(set) var ended: WatchState?
-    /// The new server's join code arrived: the app asks the person before it joins.
+    /// The new server's join code arrived: the app asks the person before it joins (a server it created joins at once).
     @Published var join: JoinOffer?
     /// A message of the page (`error`), shown on the screen.
     @Published private(set) var failure: String?
@@ -33,13 +33,15 @@ final class PhoneSetupEngine: NSObject, ObservableObject, WKScriptMessageHandler
     /// Counts up each time the flow says the person left it (Back on the provider list, Cancel).
     @Published private(set) var left = 0
     /// The texts of a server Dreamshift does not rent (the wizard's S6–S9, `setupStart`): each hosting company's steps and
-    /// setup text, the one command and the coding agent's prompt, for the setup token being watched.
+    /// setup text, the one command and the AI agent's prompt, for the setup token being watched.
     @Published private(set) var texts: SetupTexts?
 
     struct JoinOffer: Identifiable, Equatable {
         var code: String
         var control: String
         var ip: String
+        /// A server this app created (phonesetup.cjs `joinsAtOnce`): joined without asking.
+        var auto = false
         var id: String { code }
     }
 
@@ -218,7 +220,7 @@ final class PhoneSetupEngine: NSObject, ObservableObject, WKScriptMessageHandler
             }
         case "join":
             let code = o["code"] as? String ?? ""
-            if !code.isEmpty { join = JoinOffer(code: code, control: o["control"] as? String ?? "", ip: o["ip"] as? String ?? "") }
+            if !code.isEmpty { join = JoinOffer(code: code, control: o["control"] as? String ?? "", ip: o["ip"] as? String ?? "", auto: o["auto"] as? Bool ?? false) }
         case "end":
             ended = (o["view"] as? [String: Any]).map(WatchState.init) ?? WatchState([:])
             watch = nil
@@ -341,6 +343,24 @@ private func looseVars(_ v: Any?) -> [String: String] {
     ((v as? [String: Any]) ?? [:]).mapValues { looseString($0) }
 }
 
+/// The wizard's API key screen (S3): when it goes on to S4 and when it starts the company's key step. Both read only the
+/// engine's own model, never a flag of the screen, so a taken key never sits on S3 in silence (the app was closed, an
+/// earlier key's error was still on screen). The same rule as web/keystep.ts, the same cases: web/keystep.cases.json.
+enum KeyStep {
+    /// S3 → S4: the engine at its plan step, not busy, read the account with the key. `leftPlan`: Back was pressed on
+    /// S4 and the engine has not said it left its plan step yet.
+    static func taken(step: String?, busy: String?, creating: Bool, leftPlan: Bool) -> Bool {
+        step == "plan" && (busy ?? "").isEmpty && !creating && !leftPlan
+    }
+
+    /// S3 shown while the engine is not at this company's key step: start it there, so a pasted key is taken.
+    static func start(step: String?, provider: String?, creating: Bool, who: String?, known: Bool) -> Bool {
+        guard known, let who, !who.isEmpty, who != "other", !creating else { return false }
+        guard let step else { return true }
+        return step == "provider" || provider != who
+    }
+}
+
 /// An engine text in the app's language: its key with {marks} through `tr`, else (an older engine) the English as sent.
 private func engineText(_ text: String, _ key: String, _ vars: [String: String]) -> String {
     key.isEmpty ? tr(text) : tr(key, vars)
@@ -351,7 +371,8 @@ struct CreateModel: Equatable {
     struct Provider: Equatable, Identifiable { var id, name, note, kind: String }
     struct Pending: Equatable { var providerName: String; var sent: Bool; var serverName: String; var same: Bool; var blocked: String; var consoleUrl: String }
     struct Region: Equatable, Identifiable { var id, label: String }
-    struct Tier: Equatable, Identifiable { var id, label, note, price: String; var available: Bool }
+    /// `instead`: the size this one stands in for in the chosen location (it costs more), `place` the location, `sizeLabel` this size's name (cloudcreate.cjs tiersIn).
+    struct Tier: Equatable, Identifiable { var id, label, note, price: String; var available: Bool; var sizeLabel = "", instead = "", place = "" }
     struct Vps: Equatable, Identifiable {
         var id, hostname, plan, spec, ip: String
         var specKey = ""
@@ -416,7 +437,7 @@ struct CreateModel: Equatable {
         confirmForget = o["confirmForget"] as? Bool ?? false
         regions = list("regions").map { Region(id: looseString($0["id"]), label: looseString($0["label"])) }
         region = looseString(o["region"])
-        tiers = list("tiers").map { Tier(id: looseString($0["id"]), label: looseString($0["label"]), note: looseString($0["note"]), price: looseString($0["price"]), available: $0["available"] as? Bool ?? false) }
+        tiers = list("tiers").map { Tier(id: looseString($0["id"]), label: looseString($0["label"]), note: looseString($0["note"]), price: looseString($0["price"]), available: $0["available"] as? Bool ?? false, sizeLabel: looseString($0["sizeLabel"]), instead: looseString($0["instead"]), place: looseString($0["place"])) }
         tier = looseString(o["tier"])
         price = looseString(o["price"])
         vps = list("vps").map { Vps(id: looseString($0["id"]), hostname: looseString($0["hostname"]), plan: looseString($0["plan"]), spec: looseString($0["spec"]), ip: looseString($0["ip"]), specKey: looseString($0["specKey"]), specVars: looseVars($0["specVars"])) }
@@ -441,7 +462,7 @@ struct SetupTexts: Equatable {
     var providers: [Provider]
     /// The one command for a server the person has (S8).
     var line: String
-    /// The prompt for a coding agent (S9).
+    /// The prompt for an AI agent (S9).
     var prompt: String
 
     init(_ o: [String: Any]) {

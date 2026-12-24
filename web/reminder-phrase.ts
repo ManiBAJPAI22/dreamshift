@@ -6,7 +6,7 @@ const WEEKDAYS: [RegExp, number][] = [
   [/^(sun(day)?|so(nntag)?)$/, 0],
   [/^(mon(day)?|mo(ntag)?)$/, 1],
   [/^(tue(s(day)?)?|di(enstag)?)$/, 2],
-  [/^(wed(nesday)?|mi(ttwoch)?)$/, 3],
+  [/^(wed(s|nesday)?|mi(ttwoch)?)$/, 3],
   [/^(thu(rs?(day)?)?|do(nnerstag)?)$/, 4],
   [/^(fri(day)?|fr(eitag)?)$/, 5],
   [/^(sat(urday)?|sa(mstag)?)$/, 6],
@@ -189,7 +189,9 @@ export function readReminder(text: string): Reminder | null {
     if (iso[8]) return { kind: 'instant', at: Date.parse(s) };
     return { kind: 'wall', day: date.day, time, seconds, milliseconds };
   }
-  s = s.toLowerCase().replace(decimalComma, '$1.$2').replace(/[,\s]+/g, ' ').trim()
+  // A full stop after a letter ends an abbreviation ("2 Std.", "10 Min.", "p.m.") or the phrase ("tomorrow."); after a digit
+  // it stays ("9.30", "24.12.").
+  s = s.toLowerCase().replace(decimalComma, '$1.$2').replace(/(?<=\p{L})\.(?= |$)/gu, '').replace(/[,\s]+/g, ' ').trim()
     .replace(/(^| )end of (?:the )?day(?= |$)/g, '$1eod')
     .replace(/(^| )(?:tonight (?:at )?midnight|midnight tonight)(?= |$)/g, '$1midnight').replace(/^(?:at|um|on|am|in(?! the )) /, '');
   if (!s) return null;
@@ -232,6 +234,8 @@ export function readReminder(text: string): Reminder | null {
   }
   if (leadingBareHour && (day || relative) && !part) return null;
   const time: ClockTime | undefined = clock ? [clock.hour, clock.minute] : part;
+  // Remember whether the input was a 12-hour (< 12) time before line 235 lifts it into the evening.
+  const beforeNoon = !!time && time[0] < 12;
   if (time && clock?.inferHalfDay && part && part[0] > 12 && time[0] < 12) time[0] += 12;
   // Around noon (noon, lunch, mittag) a bare hour up to 6 is after noon: "lunch at 1" is 13:00, not 1:00 in the night;
   // "lunch at 11:30" stays the morning.
@@ -240,9 +244,9 @@ export function readReminder(text: string): Reminder | null {
   // or 0:30 that follows, not noon or the small hours before. Hour 24 is 0:00 of the next day, as in ISO times.
   if (time && clock && part && part[0] >= 18 && (time[0] === 0 || (time[0] === 12 && clock.inferHalfDay))) time[0] = 24;
   // A bare hour that still falls before the evening (18:00) is the small hours after that night's midnight: "tonight 1"
-  // is 1:00 after tonight (hour 25), not 13:00; "tomorrow night 7" stays 19:00. A pm or a leading 0 ("tonight 01:00")
-  // keeps its meaning.
-  if (time && clock?.inferHalfDay && part && part[0] >= 18 && time[0] < 18) time[0] += 12;
+  // is 1:00 after tonight (hour 25), not 13:00; "tomorrow night 7" stays 19:00. A pm, a leading 0 ("tonight 01:00") or
+  // an explicit 24-hour time (13:00-17:59) keeps its meaning.
+  if (time && clock?.inferHalfDay && beforeNoon && part && part[0] >= 18 && time[0] < 18) time[0] += 12;
   // 1 to 5 am after an evening is that night's small hours too, as the rows "Tonight 1 AM" and "Friday evening 1 AM"
   // say: "tonight 1am" is 1:00 after tonight (it was the 1:00 already behind, so nothing), "friday evening 1am" the
   // Saturday 1:00. 6 am and later stay that day's morning ("tomorrow evening at 8am" is 8:00 tomorrow).

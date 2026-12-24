@@ -8,7 +8,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { t as tt, useT } from "./i18n.ts";
 import { api, type ProfilePicture } from "./api.ts";
 import { Avatar } from "./Team.tsx";
-import { isMultiplayer, myId } from "./team.ts";
+import { firstChar, isMultiplayer, myId, personColor } from "./team.ts";
 import { forgetLinkChoice, linkChoice, rememberLinkChoice, type LinkHow } from "./links.ts";
 import { canNotify } from "./notify.ts";
 import { ensureWebPush, stopWebPush, webPushPossible } from "./webpush.ts";
@@ -152,7 +152,7 @@ function Who({ onOpen, sel }: { onOpen: () => void; sel: boolean }) {
         <Avatar person={me} size={22} />
       ) : (
         <span className="settings-me-pic" aria-hidden="true">
-          {name ? name.slice(0, 1).toUpperCase() : <I.user />}
+          {name ? firstChar(name).toUpperCase() : <I.user />}
         </span>
       )}
       <span className="settings-item-label">{tr("Profile settings")}</span>
@@ -170,6 +170,7 @@ export function Settings({
   jump,
   beside = false,
   onBeside,
+  serverHint,
   children,
 }: {
   sections: SettingsSection[];
@@ -186,6 +187,9 @@ export function Settings({
   beside?: boolean;
   /** Switch between beside the chat and full screen (⇧⌘,); missing where only one fits (no task open, a phone). */
   onBeside?: () => void;
+  /** Only while Dreamshift runs on this computer alone (no server, no other saved server): the banner on top of the list
+   *  that leads straight to adding one (the desktop app's server wizard, the browser's address dialog). */
+  serverHint?: { onAdd: () => void } | null;
   children: ReactNode;
 }) {
   const tr = useT();
@@ -465,6 +469,16 @@ export function Settings({
             </div>
           ) : (
           <>
+          {serverHint && (
+            <div className="settings-server-hint" role="region" aria-label={tr("Use Dreamshift with a server")}>
+              <Badge tone="now">{tr("Recommended")}</Badge>
+              <div className="settings-server-hint-title">{tr("We highly recommend using Dreamshift with a server")}</div>
+              <p>{tr("Your agents keep working when this computer sleeps or is off, and every device you own reaches them.")}</p>
+              <Button variant="primary" onClick={serverHint.onAdd}>
+                {tr("Set up a server")}
+              </Button>
+            </div>
+          )}
           <Who onOpen={() => pick("profile")} sel={marked === "profile"} />
           {groups.map((g) => (
             <div className="settings-group" key={g.name}>
@@ -884,7 +898,7 @@ function pictureSource(pic: ProfilePicture, tr: ReturnType<typeof useT>): string
 
 /** Shared server: the person's profile picture (server/avatars.ts): one of their own, or the initial. Everyone sees it
  *  next to the person's chats and messages. */
-export function ProfilePictureField({ onSaved }: { onSaved: (m: string) => void }) {
+export function ProfilePictureField({ onSaved, name }: { onSaved: (m: string) => void; name?: string }) {
   const tr = useT();
   const [pic, setPic] = useState<ProfilePicture | null>(null);
   const [busy, setBusy] = useState(false);
@@ -911,10 +925,11 @@ export function ProfilePictureField({ onSaved }: { onSaved: (m: string) => void 
       onSaved((e as Error).message || tr("Not a picture"));
     }
   };
+  const initialColor = { background: personColor(name ?? null) }; // the person's own colour is data, not a design value
   return (
     <SetRow label={tr("Profile picture")} status={pic ? pictureSource(pic, tr) : undefined} tip={tr("Everyone on this server sees it next to your chats and messages. Without a picture they see your initial.")}>
       <span className="pp-now">
-        <Avatar person={myId()} size={28} />
+        {myId() ? <Avatar person={myId()} size={28} /> : <span className={`avatar pp-me ${pic?.url ? "pic" : ""}`} style={pic?.url ? undefined : initialColor} aria-hidden>{pic?.url ? <img src={pic.url} alt="" width={28} height={28} /> : (firstChar(name) || "?").toUpperCase()}</span>}
       </span>
       <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => void upload(e.target.files?.[0]).finally(() => (e.target.value = ""))} />
       <Button size="sm" variant="outline" disabled={busy || !pic} onClick={() => fileRef.current?.click()} tip={tr("Choose a picture from this device")}>

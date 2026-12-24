@@ -9,6 +9,10 @@ import { PARTS } from './fr/index.ts';
 export const FR_CORE: Record<string, string> = {
   // Account menu and footer
   'Settings': 'Paramètres',
+  'Use Dreamshift with a server': 'Utiliser Dreamshift avec un serveur',
+  'We highly recommend using Dreamshift with a server': 'Nous vous recommandons vivement d’utiliser Dreamshift avec un serveur',
+  'Your agents keep working when this computer sleeps or is off, and every device you own reaches them.': 'Vos agents continuent de travailler quand cet ordinateur est en veille ou éteint, et tous vos appareils y accèdent.',
+  'Set up a server': 'Configurer un serveur',
   'Usage': 'Utilisation',
   'Shortcuts': 'Raccourcis',
   'Language': 'Langue',
@@ -185,7 +189,7 @@ export const FR_CORE: Record<string, string> = {
   'Sound when a chat needs you': 'Son quand une discussion vous attend',
   'Sound': 'Son',
   'Pick and play': 'Choisir et écouter',
-  'Remove': 'Retirer',
+  'Remove': 'Supprimer',
   'Remove this sound for everyone': 'Retirer ce son pour tout le monde',
   'Add a sound…': 'Ajouter un son…',
   'An MP3, WAV or M4A up to 1 MB; everyone on this Dreamshift can pick it': 'Un MP3, WAV ou M4A jusqu’à 1 Mo ; tout le monde sur ce Dreamshift peut le choisir',

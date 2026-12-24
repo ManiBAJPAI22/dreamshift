@@ -24,6 +24,7 @@ test('idFromName: letters that do not split into a base letter and a mark are sp
   assert.equal(idFromName('Đorđe Petrović'), 'dorde-petrovic');
   assert.equal(idFromName('Ærø Olsen'), 'aero-olsen');
   assert.equal(idFromName('Þóra Guðmundsdóttir'), 'thora-gudmundsdottir');
+  assert.equal(idFromName('Əli Məmmədov'), 'ali-mammadov');
 });
 
 test('freeId: numbers a taken or reserved id', () => {
@@ -365,6 +366,19 @@ test('a server for one person: the commands that make it a team server keep its 
   // Vowel signs belong to the letters (Hindi, Tamil, Thai): "अमित" is not cut to "अमत".
   assert.match(soloToTeamCommands({ name: 'अमित शर्मा', home: '/x' })[0], /TASKDESK_OWNER_NAME='अमित शर्मा' /);
   assert.match(soloToTeamCommands({ name: 'สมชาย', home: '/x' })[0], /TASKDESK_OWNER_NAME='สมชาย' /);
+  // A letter of a script outside the BMP (CJK Ext B, U+20000) at the 40-character cut stays whole: not half a pair.
+  const long = soloToTeamCommands({ name: `${'a'.repeat(39)}\u{20000}x`, home: '/x' })[0];
+  const kept = /TASKDESK_OWNER_NAME='([^']*)'/.exec(long)?.[1] ?? '';
+  assert.equal(kept, 'a'.repeat(39));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(kept));
   // No name: mesh-first.sh's own default.
   assert.equal(soloToTeamCommands({ name: '  ', home: '/x', deployDir: '/srv/d' })[0], 'sudo TASKDESK_OWNER_ID=owner WITH_HARDEN=0 /srv/d/scripts/server/mesh-first.sh');
+});
+
+test('parseAddStatus keeps a long name or message whole at its limit', () => {
+  const name = `${'a'.repeat(59)}\u{1F600}tail`;
+  const message = `${'m'.repeat(1499)}\u{1F600}tail`;
+  const st = parseAddStatus(JSON.stringify({ state: 'failed', name, message, at: 1 }));
+  assert.equal(st.name, 'a'.repeat(59));
+  assert.equal(st.message, 'm'.repeat(1499));
 });

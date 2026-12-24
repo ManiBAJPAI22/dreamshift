@@ -2,7 +2,8 @@
 // channel a new mail goes out from.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contactsOf, emailsIn, isBlank, emptyDraft, lastPart, matchContacts, pickInto, recipientsProblem, sendingSource } from "./mailcompose.ts";
+import { attemptKey, endAttempt } from "./sendlater.ts";
+import { composePayload, contactsOf, emailsIn, isBlank, emptyDraft, lastPart, matchContacts, pickInto, recipientsProblem, sendingSource } from "./mailcompose.ts";
 import type { InboxSource, InboxThread } from "./inbox-rules.ts";
 
 const msg = (o: Partial<InboxThread["messages"][number]>) => ({ id: "m", from: "", at: 1, text: "x", ...o });
@@ -75,6 +76,7 @@ test("recipientsProblem and lastPart: a semicolon separates like a comma, as Out
   assert.equal(recipientsProblem({ to: '"Doe; Max" <max@example.com>', cc: "", bcc: "" }), null, "a semicolon inside quotes");
   assert.deepEqual(recipientsProblem({ to: "a@example.com", cc: "b@example.com; bob", bcc: "" }), { field: "cc", bad: "bob" });
   assert.deepEqual(lastPart("a@example.com; Ja"), { before: "a@example.com, ", part: "Ja" });
+  assert.deepEqual(composePayload({ ...emptyDraft("work"), to: "a@example.com; ", cc: "b@example.com;", bcc: "c@example.com, " }).body, { to: "a@example.com", cc: "b@example.com", bcc: "c@example.com", subject: "", text: "" });
 });
 
 test("sendingSource: the draft's channel, else the filtered one, else the first mail channel; isBlank", () => {
@@ -88,4 +90,28 @@ test("sendingSource: the draft's channel, else the filtered one, else the first 
   assert.equal(sendingSource([s("slack1", "slack")], null, null), null);
   assert.equal(isBlank(emptyDraft("m1")), true);
   assert.equal(isBlank({ ...emptyDraft(), subject: "x" }), false);
+});
+
+test("retrying a restored new mail keeps the same reminder and send key", () => {
+  const scope = "compose-retry";
+  const draft = { ...emptyDraft("work"), to: "jane@example.com, ", text: "Hello" };
+  for (const remind of [{ after: 86400000 }, { at: 1900000000000 }]) {
+    const first = composePayload({ ...draft, remind });
+    const key = attemptKey(scope, { kind: "compose", source: "work", body: first.body, remind });
+    const retry = composePayload(JSON.parse(JSON.stringify(first.snapshot)));
+    assert.deepEqual(retry.remind, remind);
+    assert.equal(attemptKey(scope, { kind: "compose", source: "work", body: retry.body, remind: retry.remind ?? undefined }), key);
+    assert.notEqual(attemptKey(scope, { kind: "compose", source: "work", body: retry.body }), key);
+    endAttempt(scope);
+  }
+});
+
+test("contactsOf picks the latest name even when the latest mail has only an address", () => {
+  const addr = "team@example.com";
+  const old = { messages: [msg({ from: "Alice", addr, at: 1 })] };
+  const recent = { messages: [msg({ from: "Jane", addr, at: 2 })] };
+  const bare = { messages: [msg({ fromMe: true, to: addr, at: 3 })] };
+  for (const threads of [[bare, old, recent], [old, bare, recent], [recent, bare, old]]) {
+    assert.deepEqual(contactsOf(threads, []), [{ name: "Jane", email: addr, at: 3, n: 5 }]);
+  }
 });

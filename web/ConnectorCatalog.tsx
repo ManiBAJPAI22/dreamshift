@@ -1,5 +1,5 @@
-// The connector catalog on the Connectors page (docs/connectors-catalog.md, "The Connectors page"): Featured tiles, a
-// search over the whole catalog (/), one filter row (category chips, Source and Sign-in menus, with their counts), the
+// The connector catalog on the Connectors page (docs/connectors-catalog.md, "The Connectors page"): a search over the
+// whole catalog (/), one filter row (category chips, Source and Sign-in menus, with their counts), the
 // results grouped (popular or the search's results, then the official MCP Registry's), a detail sheet per entry (where
 // it comes from and "No guarantee", the same for every source) and one connect form built from the entry's manifest
 // (keys, values, account, an OAuth app's id and secret, the level), with "Do it for me" (the server's brief, GET
@@ -12,6 +12,7 @@ import { takeCatalogPage, useCatalogPage } from "./catalogstore.ts";
 import {
   NO_FILTERS,
   appendPage,
+  accountName,
   briefOf,
   catalogUrl,
   categoryLabel,
@@ -239,7 +240,9 @@ export function ConnectorCatalog({
         const missing = err instanceof ApiError && err.status === 400 ? missingOf(data) : null;
         if (missing) {
           // A pasted address: its form comes from what Connect's plan named.
-          const entry = e.source === "url" && !e.auth.keys.length && !e.vars.length ? { ...entryOfPlan(e.id, data), title: e.title } : e;
+          const planned = e.source === "url" && !e.auth.keys.length && !e.vars.length ? { ...entryOfPlan(e.id, data), title: e.title } : e;
+          // Connected already (a pasted address, or a catalog list read before): its form asks for the name.
+          const entry = missing.account.length ? { ...planned, accounts: true, connected: missing.account } : planned;
           return setSheet({ e: entry, form: true, missing });
         }
         const text = (err as Error).message || tr("It did not connect.");
@@ -326,8 +329,6 @@ export function ConnectorCatalog({
 
   const groups = groupResults(list.entries, !!query);
   const first = loading && !page;
-  // What is connected is listed above the catalog already: Featured offers only what is left.
-  const featured = (list.page?.featured ?? []).filter((e) => !e.connected.length);
   const searchable = facets ? Object.values(facets.source).reduce((a, b) => a + b, 0) : 0;
 
   return (
@@ -357,24 +358,6 @@ export function ConnectorCatalog({
           </Button>
           {note && note.entry === (paste ?? "").trim() && <RowNoteLine note={note} />}
         </div>
-      )}
-      {(first || featured.length > 0) && !query && !filtersOn(filters) && (
-        <section className="cc-featured" aria-label={tr("Featured")}>
-          <div className="cc-fhead">
-            <span className="cc-fh">{tr("Featured")}</span>
-            <span className="cc-fwhy">{tr("Picked by Dreamshift from the most used MCP servers worldwide.")}</span>
-          </div>
-          <div className="cc-strip">
-            {first
-              ? Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="cc-tile sk" />)
-              : featured.map((e) => (
-                  <Button key={e.id} variant="ghost" className="cc-tile" onClick={() => setSheet({ e, form: !e.connected.length })} tip={e.about}>
-                    <Logo src={e.icon} title={e.title} big />
-                    <span className="cc-tile-name">{e.title}</span>
-                  </Button>
-                ))}
-          </div>
-        </section>
       )}
       <SearchField
         size="sm"
@@ -465,7 +448,7 @@ export function ConnectorCatalog({
   );
 }
 
-/** An entry's stars (its popularity), small and neutral. */
+/** An entry's GitHub stars, small and neutral. */
 function Stars({ n }: { n: number }) {
   const tr = useT();
   return (
@@ -558,7 +541,13 @@ function CatalogSheet({
       .catch(() => setRedirect(""));
   }, [form, spec.clientApp, approval, e.name]);
   const miss = (name: string) => !!missing && (missing.keys.includes(name) || missing.vars.includes(name));
-  const submit = () => !busy && onConnect(v);
+  // Another account of a connected service needs its own name (the server refuses one over a connector that works).
+  const [noName, setNoName] = useState(false);
+  const submit = () => {
+    if (busy) return;
+    if (spec.account && !accountName(v.account)) return setNoName(true);
+    onConnect(v);
+  };
   const enter = (ev: KeyboardEvent) => ev.key === "Enter" && (ev.preventDefault(), submit());
   const field = (id: string, label: string, input: ReactNode, help?: ReactNode, bad?: boolean) => (
     <div className={`cc-field ${bad ? "bad" : ""}`} key={id}>
@@ -621,8 +610,9 @@ function CatalogSheet({
               field(
                 fid("account"),
                 tr("Account name"),
-                <Input id={fid("account")} value={v.account} autoFocus={!!firstField} onChange={(ev) => setV({ ...v, account: ev.target.value })} onKeyDown={enter} placeholder="work" spellCheck={false} autoComplete="off" />,
-                tr("A short name for this account (lower-case letters, digits, dashes), for more than one account of the service"),
+                <Input id={fid("account")} value={v.account} autoFocus={!!firstField} onChange={(ev) => (setNoName(false), setV({ ...v, account: ev.target.value }))} onKeyDown={enter} placeholder="work" spellCheck={false} autoComplete="off" aria-required aria-invalid={noName} />,
+                tr("Connected already as {names}. Give this account a short name of its own, like work or a client's name.", { names: e.connected.join(", ") }),
+                noName,
               )}
             {spec.email &&
               field(
@@ -729,6 +719,7 @@ function CatalogSheet({
                     ...missing.keys.map((n) => keyLabel(spec.keys.find((k) => k.name === n) ?? { name: n }, spec.keys.length, tr)),
                     ...missing.vars.map((n) => spec.vars.find((x) => x.name === n)?.label || readable(n)),
                     ...(missing.clientId ? [tr("Client id")] : []),
+                    ...(missing.account.length ? [tr("Account name")] : []),
                   ].join(", "),
                 })}
               </Notice>

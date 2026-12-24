@@ -8,7 +8,8 @@ import { t as tr, useLang } from './i18n.ts';
 import { appPage } from './links.ts';
 import { FORBID_ATTR, FORBID_TAGS, keptClasses, keptInput } from './mdclean.ts';
 import { SHARE_HREF } from './netlinks.ts';
-import { OPEN_FILE_EVENT, chatPath, type OpenFileDetail } from './filetree.ts';
+import { OPEN_FILE_EVENT, type OpenFileDetail } from './filetree.ts';
+import { chatPathOf } from './chatpath.ts';
 import { splitStreamed } from './streamsplit.ts';
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -103,7 +104,8 @@ function onCodeCopy(e: React.MouseEvent<HTMLDivElement>, onRun?: (command: strin
   const copying = navigator.clipboard.writeText(text);
   const copied = () => void copying.then(() => flash(inline, tr('Click to copy')));
   if (inline.classList.contains('code-path')) {
-    // App.tsx asks the server whether the task's folder has this file: it opens it, else it calls `copied`.
+    // App.tsx asks the server to open the file in the local browser (server/openpath.ts); when it cannot, it says so
+    // and calls `copied`.
     const ask = new CustomEvent<OpenFileDetail>(OPEN_FILE_EVENT, { detail: { text, copied }, cancelable: true });
     if (!window.dispatchEvent(ask)) return;
   }
@@ -253,12 +255,11 @@ function mdHtml(text: string, runs: boolean, card: boolean | undefined): string 
   }
   for (const code of frag.querySelectorAll('code')) {
     if (code.closest('pre') || code.closest('a') || code.closest('.copy-line')) continue;
-    // Looks like a path ("web/App.tsx:120", "task.id"): a click opens it in the task's Files tab when the folder has
-    // that file (App.tsx asks the server), else it copies.
-    const t = code.textContent ?? '';
-    const path = t.startsWith('/') ? /^\/[^\s]+\.[A-Za-z0-9]{1,10}(:\d+(-\d+)?)?(:\d+)?$/.test(t) : !!chatPath(t, '');
+    // Looks like a path ("web/App.tsx:120", "~/notes/plan.md", "/tmp/report.pdf"; web/chatpath.ts): a click opens it in
+    // the local browser beside the chat (App.tsx asks the server); it copies too.
+    const path = !!chatPathOf(code.textContent ?? '');
     if (path) code.classList.add('code-path');
-    code.setAttribute('data-tip', path ? tr('Open in Files or copy') : tr('Click to copy'));
+    code.setAttribute('data-tip', path ? tr('Open in the local browser or copy') : tr('Click to copy'));
   }
   const box = document.createElement('div');
   box.appendChild(frag);

@@ -202,18 +202,14 @@ struct DockPages: View {
     private func foot(_ idx: Int, last: Bool, ok: Bool) -> some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Button { next(skip: true) } label: {
-                    CapsuleLabel(tr("Skip"))
-                }
-                .buttonStyle(PressableStyle())
-                .disabled(sent)
-                .accessibilityHint(tr("Skip this question"))
-                Button { next(skip: false) } label: {
-                    CapsuleLabel(sent ? tr("Sent") : last ? tr("Submit") : tr("Next##step"), primary: true)
-                }
-                .buttonStyle(PressableStyle())
-                .disabled(!ok || sent)
-                .accessibilityHint(last ? tr("Send all answers") : tr("Next question"))
+                Button { next(skip: true) } label: { CardFootLabel(tr("Skip")) }
+                    .cardFoot()
+                    .disabled(sent)
+                    .accessibilityHint(tr("Skip this question"))
+                Button { next(skip: false) } label: { CardFootLabel(sent ? tr("Sent") : last ? tr("Submit") : tr("Next##step")) }
+                    .cardFoot(primary: true)
+                    .disabled(!ok || sent)
+                    .accessibilityHint(last ? tr("Send all answers") : tr("Next question"))
             }
             HStack(spacing: 4) {
                 navButton("chevron.left", label: tr("Previous question"), off: idx == 0) { go(idx - 1) }

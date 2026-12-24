@@ -71,7 +71,7 @@ export type ProviderWizardResult = { provider?: ProviderStatus; checking?: boole
 type Known = ProviderStatus | ProviderStub;
 const statusOf = (k: Known): ProviderStatus | null => ('ready' in k ? k : null);
 
-export function ProviderWizard({ initialKind, existing, onClose, onAdded }: { initialKind?: ProviderKind; existing?: Known[]; onClose: (result?: ProviderWizardResult) => void; onAdded?: (p: ProviderStatus) => void }) {
+export function ProviderWizard({ initialKind, initialAgent, existing, onClose, onAdded }: { initialKind?: ProviderKind; /** With `initialKind` 'acp': the agent to open on (the welcome tour's picks). */ initialAgent?: string; existing?: Known[]; onClose: (result?: ProviderWizardResult) => void; onAdded?: (p: ProviderStatus) => void }) {
   const tr = useT();
   const uid = useId();
   const [catalog, setCatalog] = useState<ProviderCatalog | null>(null);
@@ -107,7 +107,7 @@ export function ProviderWizard({ initialKind, existing, onClose, onAdded }: { in
       const list: Known[] = c.existing.map((x) => existing?.find((p) => p.id === x.id) ?? x);
       setCatalog(c);
       setProviders(list);
-      const start = initialKind ? c.entries.find((e) => e.kind === initialKind) : undefined;
+      const start = initialKind ? c.entries.find((e) => e.kind === initialKind && (!initialAgent || e.agent === initialAgent)) : undefined;
       if (start) choose(start, list);
     });
     return () => {
@@ -256,7 +256,7 @@ export function ProviderWizard({ initialKind, existing, onClose, onAdded }: { in
           />
           <div className="wiz-grid" role="radiogroup" aria-label={tr('Provider')}>
             {shown.map((e, i) => (
-              <Card key={entryKey(e)} size="sm" selected={i === active} className="wiz-card" role="radio" aria-checked={i === active} onMouseEnter={() => setActive(i)} onClick={() => choose(e)} aria-keyshortcuts={ariaKeys(i < 9 && i + 1)}>
+              <Card key={entryKey(e)} size="sm" selected={i === active} className="wiz-card" role="radio" aria-checked={i === active} onClick={() => choose(e)} aria-keyshortcuts={ariaKeys(i < 9 && i + 1)}>
                 <span className="wiz-card-top">
                   <Logo kind={logoKey({ kind: e.kind, agent: e.agent })} size={18} />
                   <span className="wiz-card-name"><Highlight text={tr(e.label)} query={query} /></span>
@@ -273,7 +273,7 @@ export function ProviderWizard({ initialKind, existing, onClose, onAdded }: { in
           </div>
           {!shown.length && <SearchEmpty query={query} things={tr('providers or agents')} onClear={() => setQuery('')} />}
           {!query && moreCount(catalog.entries) > 0 && (
-            <Chip size="sm" on={more} className="wiz-more" onClick={() => setMore((m) => !m)} data-tip={tr('More coding agents (ACP) · M')} aria-keyshortcuts={ariaKeys("M")}>
+            <Chip size="sm" on={more} className="wiz-more" onClick={() => setMore((m) => !m)} data-tip={tr('More agents (ACP) · M')} aria-keyshortcuts={ariaKeys("M")}>
               {more ? tr('Show fewer') : tr('Show more ({n})', { n: moreCount(catalog.entries) })} <Kbd hint>M</Kbd>
             </Chip>
           )}
@@ -422,7 +422,8 @@ function SignInStep({
     const seq = ++checkSeq.current;
     inFlight.current = true;
     if (force) setChecking(true);
-    api.providerStatus(id).then((p) => {
+    // Check again (force) asks for a fresh check, not the agent's status kept for minutes (#5803).
+    api.providerStatus(id, force).then((p) => {
       if (seq !== checkSeq.current) return;
       setStatus(p);
       if (!claude) onProv(p);
@@ -576,7 +577,8 @@ function SignInStep({
           </div>
           {ready && !verifying && <Badge tone="ok">{tr('Ready')}</Badge>}
         </div>
-        <Notice className="wiz-status" tone={status && !ready && !verifying ? 'warn' : 'neutral'}
+        {/* Ready: the badge says so; the status line and Check again only show while it is not ready yet. */}
+        {(!ready || verifying) && <Notice className="wiz-status" tone={status && !ready && !verifying ? 'warn' : 'neutral'}
           action={
             <Button variant="ghost" kbd="R" busy={checking} onClick={() => check(true)} tip={tr('Check the status again · R')}><Icon name="refresh" />{tr('Check again')}</Button>
           }>
@@ -587,7 +589,7 @@ function SignInStep({
           ) : (
             <Shimmer>{tr('Checking…')}</Shimmer>
           )}
-        </Notice>
+        </Notice>}
 
         {/* Claude adds an account each time (several accounts take turns at their limits), also when one is ready. */}
         {claude && ready && catalog.admin !== false && <p className="tm-note">{tr('Claude is ready. Add another Claude account here: chats move to the next account when one reaches its limit.')}</p>}

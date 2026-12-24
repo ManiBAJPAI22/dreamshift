@@ -44,7 +44,7 @@
       "why": "account",
       "reason": "Signs in with Dreamshift's own Microsoft app by a device code, several accounts, one per address",
       "category": "work",
-      "serviceDomain": "microsoft.com",
+      "serviceDomain": "office.com",
       "auth": {
         "kind": "account",
         "provider": "microsoft"

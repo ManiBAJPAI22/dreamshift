@@ -73,8 +73,23 @@ object MeshNode {
 
     fun init(ctx: Context) {
         root = ctx.noBackupFilesDir
+        val app = ctx.applicationContext
+        current = { Pairing.load(app)?.mesh }
         watchNetwork(ctx)
     }
+
+    /** The current server's network (the saved servers' current one); swappable in tests. */
+    @Volatile var current: () -> MeshLink? = { null }
+
+    /**
+     * Whether a node for `link` may start now (pure, tested; the same rule as iOS's
+     * `MeshNet.mayStart`). One node runs at a time, so a start for one server ends another's. While the app is in front
+     * that must never be the current server's: two servers' requests would end each other's node every few seconds and
+     * neither would ever connect. In the background (a notification's action of another server), with no current server
+     * on the network, or for a join (`takeOver`) a start goes ahead.
+     */
+    fun mayStart(link: MeshLink, current: MeshLink?, inFront: Boolean, takeOver: Boolean): Boolean =
+        takeOver || !inFront || current == null || current == link
 
     /** Tests: the folder that holds the nodes' keys. */
     internal fun initForTest(dir: File) { root = dir }
@@ -119,6 +134,17 @@ object MeshNode {
     fun isRemovedError(message: String?): Boolean =
         message?.contains("device removed from the network", ignoreCase = true) == true
 
+    /** Why a join failed, for "Cannot connect to the Dreamshift network: …": an invite link that expired or was used
+     *  already in plain words (the control server's "authkey expired" means nothing to a person), any other error as it
+     *  is. iPhone: `MeshNet.joinProblem`. */
+    fun joinProblem(message: String?): String? {
+        val m = message?.lowercase() ?: return message
+        if (!m.contains("authkey")) return message
+        if (m.contains("expired")) return tr("the invite link has expired. Make a new one on a device that is already connected")
+        if (m.contains("already") && m.contains("used")) return tr("the invite link was used already. Make a new one on a device that is already connected")
+        return message
+    }
+
     private val removedEvents = MutableSharedFlow<MeshLink>(extraBufferCapacity = 4)
     /** Emitted when the coordination server says this device was removed from a server's network. */
     val deviceRemoved: SharedFlow<MeshLink> = removedEvents
@@ -142,11 +168,18 @@ object MeshNode {
 
     /**
      * Starts the node for `link` (with `key` only when pairing) or returns the running one; every caller of a start
-     * under way waits for the same one. A node of another server stops first. `within`: wait at most so many ms (the
-     * start goes on for the next request); null: until it is done.
+     * under way waits for the same one. A node of another server stops first, but while the app is in front only for
+     * the current server or a join (`takeOver`, [mayStart]): a request that still holds the server the app was on
+     * before fails instead. `within`: wait at most so many ms (the start goes on for the next request); null: until it
+     * is done.
      */
-    suspend fun ensure(link: MeshLink, key: String?, within: Long? = null): Running {
+    suspend fun ensure(link: MeshLink, key: String?, within: Long? = null, takeOver: Boolean = false): Running {
         running?.takeIf { runningFor == link }?.let { r -> if (!foreground) scheduleIdleStop(); return r }
+        // Only the current server's node starts while the app is in front; a pairing (a join key) is a join.
+        if (!mayStart(link, current(), foreground, takeOver || !key.isNullOrEmpty())) {
+            ErrorLog.add("Dreamshift network: not started for ${link.control}, another server is open") // i18n-ignore: log line
+            throw StartException(tr("Cannot connect to the Dreamshift network: {error}", "error" to tr("another server is open in the app")))
+        }
         // Pairing (a join key) starts on its own: a start without the key could not register the node.
         val start: Deferred<Running> = if (!key.isNullOrEmpty()) scope.async { lock.withLock { startLocked(link, key) } } else synchronized(startLock) {
             starting?.takeIf { startingFor == link && it.isActive } ?: scope.async { lock.withLock { startLocked(link, null) } }.also { d ->
@@ -177,7 +210,7 @@ object MeshNode {
                 throw StartException(tr("This device was removed from the Dreamshift network. Connect it again to continue."), left = true, removed = true)
             }
             // gomobile turns a Go error into an Exception; its text names no secret.
-            throw StartException(tr("Cannot connect to the Dreamshift network: {error}", "error" to e.message))
+            throw StartException(tr("Cannot connect to the Dreamshift network: {error}", "error" to joinProblem(e.message)))
         }
         parseAnswer(text).also { running = it; runningFor = link; failingSince = 0L }
     }

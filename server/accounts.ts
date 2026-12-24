@@ -8,7 +8,7 @@
 // tokens in the token store (tokenstore.ts); loginFor(person, task) picks one per turn. See the end of this file.
 import { getSettings, saveSettings } from './settings.ts';
 import { clip } from '../web/imagerefs.ts';
-import { recordAuthEvent } from './authevents.ts';
+import { recordAuthEvent, recordSignIn } from './authevents.ts';
 import { actingPerson, can } from './authz.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,12 +22,12 @@ import type { Ctx } from './ctx.ts';
 import { listTasks } from './store.ts';
 import { claudeInstalled } from './claudebin.ts';
 import { claudeLoginWorks } from './modelready.ts';
-import { cancelFullFlow, freshToken, getFullFlow, isFullFlow, openLocalClaudeCallback, scopesOf, startFullLogin, submitFullCode } from './claudelogin.ts';
+import { cancelFullFlow, freshToken, getFullFlow, isFullFlow, openLocalClaudeCallback, scopesOf, startFullLogin, submitFullCode, validRedirectUri } from './claudelogin.ts';
 import { type SetupView, cancelSetupFlow, deleteFullLogin, readFullLogin, writeFullLogin, claudeForSetup, deleteToken, getSetupFlow, isClaudeToken, readToken, startSetupToken, submitSetupCode, writeToken } from './tokenstore.ts';
 import { refreshService } from './auth/refresh.ts';
 import { keychainDelete, keychainRead, keychainWrite } from '../kit/lib/secrets.mjs';
 import { renewSaved } from '../kit/lib/accounts.mjs';
-import { kitLink } from './kitcmd.ts';
+import { kitBin, kitLink } from './kitcmd.ts';
 import { homeConfig, homeData } from './datahome.ts';
 import {
   activeOf,
@@ -588,7 +588,9 @@ export function noteRateLimit(info: LimitInfo, account: string | null = null) {
   saveUsage(email, { ...prev, [key]: { pct, resetsAt: toMs(info.resetsAt) ?? prev[key]?.resetsAt ?? null }, at: prev.at });
 }
 
-const KIT = kitLink() ?? 'dreamshift';
+// The link install.sh makes, else this kit's own command by its full path: a checkout run from source has no link, and
+// the sign-in terminal's PATH need not have the kit either (#7147).
+const KIT = kitLink() ?? kitBin();
 
 function kit(args: string[]): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
@@ -836,6 +838,7 @@ export async function startAddAccountLocal(body: { account?: unknown; email?: un
         idx.active = email;
       }
       saveLocalIndex(idx);
+      recordSignIn('claude', email, null, 'setup-token');
       return email;
     },
   });
@@ -1495,6 +1498,8 @@ export function useAccountFirst(ctx: Ctx, key: string): { ok: boolean; message: 
   if (!mayUse(a, p.id)) throw new Forbidden(`You may not use ${accountName(a)}.`);
   const rest = orderFor(registry(), p.id, accountOrderOf(p.id)).map((x) => x.id).filter((id) => id !== a.id);
   writePersonOrder(p.id, [a.id, ...rest]);
+  const pref = getSettings(p.id).preferredAccount;
+  if (pref?.agent === 'claude' && pref.account !== a.id) saveSettings({ preferredAccount: { agent: 'claude', account: a.id } }, p.id);
   const note =
     (a.limited ?? 0) > Date.now() ? ` It is limited until ${fmtTime(a.limited!)}.` : a.rejected ? ' Claude rejected its token: sign it in again.' : a.problem ? ` It is skipped: ${a.problem.reason}` : '';
   return { ok: true, message: `Your new chats use ${a.email}.${note}` };
@@ -1558,6 +1563,7 @@ export async function startAddAccount(ctx: Ctx, body: { account?: unknown; email
           x.limited = null;
         }
         regSave();
+        recordSignIn('claude', id, p.id, 'setup-token');
         return id;
       },
     });
@@ -1595,6 +1601,7 @@ export async function startAddAccount(ctx: Ctx, body: { account?: unknown; email
       r.accounts.push({ id, label, email, plan, org: '', owner, sharedWith: sharedWith.filter((s) => s !== owner) });
       if (r.removed?.includes(id)) r.removed = r.removed.filter((x) => x !== id);
       regSave();
+      recordSignIn('claude', id, p.id, 'setup-token');
       return id;
     },
   });
@@ -1634,11 +1641,12 @@ async function startConnectorsLogin(p: Person, body: { account?: unknown; email?
   }
   const reqRedirect = str(body.redirect);
   const local = reqRedirect === 'local' && opts.localLoopback ? await openLocalClaudeCallback().catch(() => null) : null;
+  const redirect = local ? local.redirect : reqRedirect || null;
   try {
     const flow = startFullLogin({
       startedBy: p.id,
       email,
-      redirect: local ? local.redirect : reqRedirect || null,
+      redirect,
       onLogin: (access, login) => {
         const r = registry();
         let a = r.accounts.find((x) => x.id === id);
@@ -1660,6 +1668,7 @@ async function startConnectorsLogin(p: Person, body: { account?: unknown; email?
         a.limited = null;
         regSave();
         writePersonOrder(p.id, [id, ...accountOrderOf(p.id).filter((x) => x !== id)]);
+        recordSignIn('claude', id, p.id, validRedirectUri(redirect) ? 'loopback' : 'paste', { connectors: true });
         return id;
       },
     });
@@ -1698,7 +1707,7 @@ async function tokenEmail(token: string): Promise<string | null> {
  * shared with nobody. The email comes from the computer; when Anthropic names the token's account (its profile), it
  * must be that one ('mismatch' otherwise). An account the registry has already is never replaced ('known').
  */
-export async function adoptMovedAccount(personId: string, a: { email: string; plan?: string; token: string }): Promise<'added' | 'known' | 'invalid' | 'mismatch'> {
+export async function adoptMovedAccount(personId: string, a: { email: string; plan?: string; token: string }, how = 'moved'): Promise<'added' | 'known' | 'invalid' | 'mismatch'> {
   if (!mp() || !getPerson(personId)) return 'invalid';
   const email = String(a.email ?? '').trim().toLowerCase();
   if (!EMAIL.test(email) || !isClaudeToken(String(a.token ?? '').trim())) return 'invalid';
@@ -1713,6 +1722,7 @@ export async function adoptMovedAccount(personId: string, a: { email: string; pl
   r.accounts.push({ id, label: id.toUpperCase().replace(/-/g, '_'), email, plan: clip(String(a.plan ?? ''), 40), org: '', owner: personId, sharedWith: [] });
   if (r.removed?.includes(id)) r.removed = r.removed.filter((x) => x !== id);
   regSave();
+  recordSignIn('claude', id, personId, how);
   return 'added';
 }
 
@@ -1742,9 +1752,10 @@ export async function adoptComputerAccount(personId: string, a: { email: string 
     had.problem = null;
     had.limited = null;
     regSave();
+    recordSignIn('claude', had.id, personId, 'from computer');
     return email;
   }
-  const r = await adoptMovedAccount(personId, { email, token });
+  const r = await adoptMovedAccount(personId, { email, token }, 'from computer');
   if (r === 'mismatch') throw new Error(`The key is for another Claude account than ${email}. Authorize with ${email} in the browser on your computer.`);
   if (r !== 'added' && r !== 'known') throw new Error('This server could not keep the key.');
   return email;

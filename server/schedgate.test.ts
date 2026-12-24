@@ -10,9 +10,11 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-gate-'));
 process.env.TASKDESK_DATA = path.join(dir, 'data');
 fs.mkdirSync(process.env.TASKDESK_DATA, { recursive: true });
 
-const { gateDecision, runGate, gateFailure, isQuietEnd, workflowEnd, quietNote, doneBackToWorkflows, quietLineToHide } = await import('./schedgate.ts');
+const { gateDecision, runGate, gateFailure, isFailedEnd, isQuietEnd, workflowEnd, quietNote, doneBackToWorkflows, quietLineToHide } = await import('./schedgate.ts');
 const store = await import('./store.ts');
 const { tick } = await import('./runner.ts');
+const { cleanEnv } = await import('./env.ts');
+const { isServer } = await import('./mode.ts');
 
 const r = (code: number | null, out = '', err = '', timedOut = false) => ({ code, out, err, timedOut });
 
@@ -55,6 +57,23 @@ test('runGate runs the command in a shell with its exit code and output', async 
   assert.equal((await runGate('pwd', path.join(dir, 'gone'), null, 't1')).out.trim(), os.homedir());
 });
 
+test('runGate gives the gate the PATH of an agent session, with the tools Dreamshift installed', async () => {
+  const tools = path.join(dir, 'tools');
+  fs.mkdirSync(tools, { recursive: true });
+  // A name no computer has, in place of the gh the welcome tour puts there.
+  fs.writeFileSync(path.join(tools, 'td-gate-tool'), '#!/bin/sh\necho found\n', { mode: 0o755 });
+  const before = process.env.TASKDESK_TOOLS;
+  process.env.TASKDESK_TOOLS = tools;
+  try {
+    assert.equal((await runGate('printf %s "$PATH"', dir, null, 't1')).out, cleanEnv().PATH);
+    // A server's sessions have no tools folder on their PATH (env.ts), so its gates have none either.
+    if (!isServer()) assert.deepEqual(await runGate('td-gate-tool', dir, null, 't1'), { code: 0, out: 'found\n', err: '', timedOut: false });
+  } finally {
+    if (before === undefined) delete process.env.TASKDESK_TOOLS;
+    else process.env.TASKDESK_TOOLS = before;
+  }
+});
+
 test('runGate: a TASKDESK_SKIP line survives a log longer than the output limit', async () => {
   const skipped = await runGate(`printf 'TASKDESK_SKIP\\n%300000s' x`, dir, null, 't1');
   assert.deepEqual(gateDecision(skipped), { run: false });
@@ -76,6 +95,22 @@ test('a due run whose gate says skip starts no turn and shows nothing', async ()
   assert.equal(store.getTask(t.id)?.freshRun ?? null, null);
 });
 
+test('a due job that has waited longer takes the free slot before a newer one', async () => {
+  // The hourly run that just came due must not jump ahead of the daily report waiting since 09:00 (#5979).
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus', title: 'Reports' });
+  const now = Date.now();
+  const job = (id: string, cron: string, nextRunAt: number) => ({ id, cron, prompt: id, nextRunAt, gate: 'exit 1', fresh: true });
+  store.updateTask(t.id, { status: 'input', pending: null, workflow: { jobs: [job('hourly', '0 * * * *', now), job('daily', '0 9 * * *', now - 3_600_000)] } });
+  tick();
+  const jobs = () => store.getTask(t.id)?.workflow?.jobs ?? [];
+  await until('a gate was checked', () => jobs().some((j) => j.lastCheckAt));
+  const daily = jobs().find((j) => j.id === 'daily');
+  const hourly = jobs().find((j) => j.id === 'hourly');
+  assert.ok(daily?.lastCheckAt, 'the daily report, due longer, was the one checked');
+  assert.equal(hourly?.lastCheckAt, undefined, 'the hourly run waits for the next free tick');
+  assert.equal(hourly?.nextRunAt, now, 'the hourly run stays due');
+});
+
 // Where a workflow task goes after a scheduled run that ended in plain text: Needs you unless the quiet end.
 test('quiet end: one line that starts with "Quiet:", or no text', () => {
   assert.equal(isQuietEnd('Quiet: no new mail since 09:00.'), true);
@@ -84,6 +119,20 @@ test('quiet end: one line that starts with "Quiet:", or no text', () => {
   assert.equal(isQuietEnd('Nothing new: the listings are unchanged.'), false);
   assert.equal(isQuietEnd('Quiet: nothing new.\nBut should I also watch the other repo?'), false);
   assert.equal(isQuietEnd('Alice asked whether Tuesday works. Should I answer yes?'), false);
+});
+
+test('quiet and failed ends count in bold, italics or code too', () => {
+  for (const t of ['**Quiet:** nothing new.', '**Quiet**: nothing new.', '**Quiet: nothing new.**', '_Quiet: nothing new._', '`Quiet: nothing new.`']) {
+    assert.equal(isQuietEnd(t), true, t);
+    assert.equal(workflowEnd(t, 0), null, t);
+    assert.equal(quietLineToHide([{ id: 'a', kind: 'assistant', text: t }], t), 'a', t);
+  }
+  for (const t of ['**Failed:** no login.', '**Failed**: no login.', '**Failed: no login.**']) assert.equal(isFailedEnd(t), true, t);
+  assert.equal(isQuietEnd('Merged #12.\n\n**Quiet:** #12 merged.', true), true);
+  // A text that only has the word in it, or more lines, is a report as before.
+  assert.equal(isQuietEnd('**Quiet** week: three mails need you.'), false);
+  assert.equal(isQuietEnd('**Quiet:** nothing new.\nShould I watch the other repo?'), false);
+  assert.equal(isFailedEnd('The deploy **failed:** please look.'), false);
 });
 
 test('a run with something for the person surfaces; only the quiet end stays in Workflows', () => {

@@ -63,6 +63,34 @@ object Demo {
         return (doc?.let { fresh(it) } as? Map<String, Any?>).orEmpty()
     }
 
+    /** demo.json in the person's language, by its own rule (`i18n`; the same as `localize` in web/demo.ts and Demo.swift):
+     *  the strings under its `text` keys, in its `lists` arrays, the `name` of each item under its `named` keys and the
+     *  `text` keys inside the JSON strings under its `json` keys go through [tr]; ids, times, commands and a tool's JSON
+     *  answer stay. */
+    @Suppress("UNCHECKED_CAST")
+    internal fun localize(d: Map<String, Any?>, say: (String) -> String = { tr(it) }): Map<String, Any?> {
+        val rule = d["i18n"] as? Map<String, Any?> ?: return d
+        fun keys(k: String) = (rule[k] as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+        val text = keys("text"); val lists = keys("lists"); val named = keys("named"); val json = keys("json")
+        fun walk(v: Any?, key: String): Any? = when (v) {
+            is String -> when {
+                key in text -> if (v.startsWith("{")) v else say(v)
+                key in json -> runCatching { kotlinx.serialization.json.Json.parseToJsonElement(v) as JsonObject }.getOrNull()?.let { encode(walk(fresh(it), "")) } ?: v
+                else -> v
+            }
+            is List<*> -> v.mapTo(mutableListOf()) { x ->
+                when {
+                    key in lists && x is String -> say(x)
+                    key in named && x is Map<*, *> -> (walk(x, "") as MutableMap<String, Any?>).also { m -> (x["name"] as? String)?.let { m["name"] = say(it) } }
+                    else -> walk(x, "")
+                }
+            }
+            is Map<*, *> -> v.entries.associateTo(mutableMapOf<String, Any?>()) { (k, x) -> k.toString() to if (k == "_about" || k == "i18n") x else walk(x, k.toString()) }
+            else -> v
+        }
+        return walk(d, "") as Map<String, Any?>
+    }
+
     private fun fresh(e: JsonElement): Any? = when (e) {
         is JsonObject -> e.entries.associateTo(mutableMapOf<String, Any?>()) { (k, v) -> k to fresh(v) }
         is JsonArray -> e.mapTo(mutableListOf()) { fresh(it) }
@@ -129,7 +157,7 @@ object Demo {
             fun said(id: String, text: String): Obj = mutableMapOf("id" to id, "at" to 2, "kind" to "assistant", "text" to text)
             fun option(label: String, vararg extra: Pair<String, Any?>): Obj = mutableMapOf("label" to label, *extra)
             // The shared sample tasks, events, to-dos and issues of every app (web/demo.json).
-            shareSamples(sample(), now)
+            shareSamples(localize(sample()), now)
             // Android's own samples on top, next to the shared tasks they belong with in the list.
             fun after(id: String, t: Obj) { val i = tasks.indexOfFirst { it["id"] == id }; tasks.add(if (i < 0) tasks.size else i + 1, t) }
             fun own(id: String, title: String, dir: String, ago: Long, vararg extra: Pair<String, Any?>): Obj =
@@ -669,29 +697,30 @@ object Demo {
 
     private const val OK = "{\"ok\":true}"
 
-    /** Settings › Connectors › Connect a service in the demo (server/routes/connectorcatalog.ts's demo entries): built-in,
+    /** Settings › Connectors › Connect a service in the demo (server/routes/connectorcatalog.ts's demo entries, in the
+     *  server's popularity order): built-in,
      *  team, GitHub's MCP Registry and official MCP Registry entries, so every group, label and form shows. Example names only. */
     private fun demoEntry(id: String, title: String, about: String, publisher: String, domain: String?, category: String, kind: String, source: String, stars: Int?,
-                          featured: Int? = null, tools: Int? = null, keys: List<Map<String, Any?>> = emptyList(), vars: List<Map<String, Any?>> = emptyList(), icon: String? = null, accounts: Boolean = false, note: String? = null): Map<String, Any?> = buildMap {
+                          tools: Int? = null, keys: List<Map<String, Any?>> = emptyList(), vars: List<Map<String, Any?>> = emptyList(), icon: String? = null, accounts: Boolean = false, note: String? = null): Map<String, Any?> = buildMap {
         put("id", id); put("name", id.substringAfterLast('/')); put("title", title); put("about", about)
         put("publisher", buildMap { put("name", publisher); domain?.let { put("domain", it) } }); put("icon", icon); put("category", category)
         put("source", source); stars?.let { put("stars", it) }; put("auth", mapOf("kind" to kind, "keys" to keys)); put("vars", vars); put("accounts", accounts); put("tools", tools)
-        featured?.let { put("featured", it) }; note?.let { put("note", it) }
+        note?.let { put("note", it) }
         // Where it runs: a remote address, else (an entry of a registry) the package run on this side.
         put("runs", domain?.let { mapOf("where" to "remote", "host" to "mcp.$it") } ?: mapOf("where" to "local", "package" to "npm @${publisher.lowercase()}/${id.substringAfterLast('/')}-mcp@1.0.0")) // i18n-ignore: demo data
     }
     private fun demoKey(name: String, label: String, help: String) = mapOf("name" to name, "label" to label, "help" to help, "url" to "https://example.com/settings/keys")
     private val DEMO_CATALOG = listOf( // i18n-ignore: demo data
-        demoEntry("linear", "Linear", "Issues, projects and cycles", "Linear", "linear.app", "tasks", "oauth", "dreamshift", null, featured = 1, tools = 23, icon = "/connectors/linear.svg"), // i18n-ignore: demo data
-        demoEntry("notion", "Notion", "Pages and databases", "Notion", "notion.so", "work", "oauth", "dreamshift", null, featured = 2, tools = 14, icon = "/connectors/notion.svg"), // i18n-ignore: demo data
-        demoEntry("github", "GitHub", "Repositories, issues and pull requests", "GitHub", "github.com", "code", "account", "dreamshift", null, featured = 3, tools = 40, icon = "/connectors/github.svg"), // i18n-ignore: demo data
-        demoEntry("slack", "Slack", "Channels and messages", "Slack", "slack.com", "work", "oauth", "dreamshift", null, featured = 4, tools = 12, icon = "/connectors/slack.svg", accounts = true), // i18n-ignore: demo data
-        demoEntry("stripe", "Stripe", "Payments, customers and invoices", "Stripe", "stripe.com", "money", "key", "dreamshift", null, featured = 5, tools = 25, icon = "/connectors/stripe.svg", // i18n-ignore: demo data
+        demoEntry("linear", "Linear", "Issues, projects and cycles", "Linear", "linear.app", "tasks", "oauth", "dreamshift", null, tools = 23, icon = "/connectors/linear.svg"), // i18n-ignore: demo data
+        demoEntry("notion", "Notion", "Pages and databases", "Notion", "notion.so", "work", "oauth", "dreamshift", null, tools = 14, icon = "/connectors/notion.svg"), // i18n-ignore: demo data
+        demoEntry("github", "GitHub", "Repositories, issues and pull requests", "GitHub", "github.com", "code", "account", "dreamshift", null, tools = 40, icon = "/connectors/github.svg"), // i18n-ignore: demo data
+        demoEntry("slack", "Slack", "Channels and messages", "Slack", "slack.com", "work", "oauth", "dreamshift", null, tools = 12, icon = "/connectors/slack.svg", accounts = true), // i18n-ignore: demo data
+        demoEntry("stripe", "Stripe", "Payments, customers and invoices", "Stripe", "stripe.com", "money", "key", "dreamshift", null, tools = 25, icon = "/connectors/stripe.svg", // i18n-ignore: demo data
             keys = listOf(demoKey("STRIPE_API_KEY", "Secret key", "Stripe › Developers › API keys; a restricted key is enough"))), // i18n-ignore: demo data
         demoEntry("sentry", "Sentry", "Errors and performance", "Sentry", "sentry.io", "code", "oauth", "dreamshift", null, tools = 18, icon = "/connectors/sentry.svg"), // i18n-ignore: demo data
         demoEntry("crm", "Example CRM", "The team’s customer records", "Example Inc.", "example.com", "sales", "key", "team", null, tools = 6, // i18n-ignore: demo data
             keys = listOf(demoKey("CRM_API_KEY", "API key", "Example CRM › Settings › API"))), // i18n-ignore: demo data
-        demoEntry("com.example.weather/weather", "Weather", "Forecasts for any place", "Example Weather", "weather.example.com", "data", "none", "github", 2400, featured = 6, tools = 3), // i18n-ignore: demo data
+        demoEntry("com.example.weather/weather", "Weather", "Forecasts for any place", "Example Weather", "weather.example.com", "data", "none", "github", 2400, tools = 3), // i18n-ignore: demo data
         demoEntry("com.example.maps/maps", "Maps", "Places and routes", "Example Maps", "maps.example.com", "data", "key", "github", 870, tools = 7, // i18n-ignore: demo data
             keys = listOf(demoKey("MAPS_KEY", "API key", "Example Maps › Account › Keys")), vars = listOf(mapOf("name" to "REGION", "label" to "Region", "help" to "eu or us", "required" to true, "default" to "eu"))), // i18n-ignore: demo data
         demoEntry("io.github.someone/notes", "Notes relay", "Notes from many apps", "someone", null, "work", "oauth", "registry", null, tools = 9), // i18n-ignore: demo data
@@ -715,17 +744,16 @@ object Demo {
         fun inSource(e: Map<String, Any?>) = if (sources.isEmpty()) q.isNotEmpty() || facetOf(e) != "registry" else facetOf(e) in sources
         fun inKind(e: Map<String, Any?>) = kinds.isEmpty() || kindOf(e) in kinds
         fun inCat(e: Map<String, Any?>) = cats.isEmpty() || e["category"] in cats
-        fun tier(e: Map<String, Any?>) = when { connected(e).isNotEmpty() -> 0; e["featured"] != null -> 1; facetOf(e) == "dreamshift" -> 2; facetOf(e) == "registry" -> 6; else -> 3 }
+        // The list is in the server's popularity order already: connected first, registry-only last.
+        fun tier(e: Map<String, Any?>) = when { connected(e).isNotEmpty() -> 0; facetOf(e) == "registry" -> 6; else -> 1 }
         val all = DEMO_CATALOG.map { it + ("connected" to connected(it)) }
-        val rows = all.filter { hit(it) && inSource(it) && inKind(it) && inCat(it) }.sortedWith(compareBy({ tier(it) }, { (it["featured"] as? Int) ?: 99 }))
+        val rows = all.filter { hit(it) && inSource(it) && inKind(it) && inCat(it) }.sortedBy { tier(it) }
         val facets = mapOf(
             "source" to all.filter { hit(it) && inKind(it) && inCat(it) }.groupingBy { facetOf(it) }.eachCount(),
             "kind" to all.filter { hit(it) && inSource(it) && inCat(it) }.groupingBy { kindOf(it) }.eachCount(),
             "category" to all.filter { hit(it) && inSource(it) && inKind(it) }.groupingBy { it["category"] as String }.eachCount(),
         )
-        val first = q.isEmpty() && sources.isEmpty() && kinds.isEmpty() && cats.isEmpty()
-        return encode(mapOf("total" to rows.size, "facets" to facets, "featured" to if (first) all.filter { it["featured"] != null }.sortedBy { it["featured"] as Int } else emptyList(),
-            "entries" to rows, "next" to null, "indexing" to false))
+        return encode(mapOf("total" to rows.size, "facets" to facets, "entries" to rows, "next" to null, "indexing" to false))
     }
     private fun logins(s: State, now: Long): String {
         fun iso(ago: Long) = java.time.Instant.ofEpochMilli(now - ago).toString()
@@ -796,6 +824,8 @@ object Demo {
         ),
         "toSetUp" to emptyList<Any>(), "anyComputer" to true,
         "connected" to listOf(mapOf("slug" to "op-work", "name" to "Work", "manager" to "onepassword", "tier" to "free", "items" to 48)),
+        // The Connect dialogs' Step by step (server/pwguides.ts), from web/demo.json.
+        "connectGuides" to sample()["connectGuides"],
     ))
 
     private fun ownVaultsDemo(): List<Map<String, Any?>> {

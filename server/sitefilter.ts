@@ -1,10 +1,13 @@
 // "Send login to server": which cookies and storage belong to one site. Chrome's Storage.getCookies returns every cookie
 // of the profile (httpOnly ones too), so this filter is the only thing that keeps other sites' sessions on the Mac.
 // Used on the Mac (what to send) and again on the server (what to accept).
-import { getDomain, getPublicSuffix } from 'tldts';
+import { getDomain, getDomainWithoutSuffix, getPublicSuffix } from 'tldts';
+import { siteHost } from './browserproxy.ts';
 
 /** Sessions that never leave the Mac by handoff (security rule 8): Google and Apple accounts, email providers. */
 const NEVER = ['google.com', 'gmail.com', 'youtube.com', 'googleusercontent.com', 'apple.com', 'icloud.com', 'live.com', 'outlook.com', 'microsoftonline.com', 'microsoft.com', 'office.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'gmx.de', 'gmx.net', 'web.de', 'fastmail.com'];
+/** Google's own names, blocked under any country suffix too (google.de, accounts.google.co.uk, youtube.com.br). */
+const NEVER_NAMES = ['google', 'gmail', 'youtube'];
 
 /** The host of a cookie domain (".www.example.com" → "www.example.com"), lower case, without a port. The last
  * group of an IPv6 address without brackets is not a port. */
@@ -27,6 +30,7 @@ export function normSite(input: string): string | null {
     return null;
   }
   s = bareHost(s.split('/')[0]);
+  if (/[^\x00-\x7f]/.test(s)) { const a = siteHost(s); if (!a) return null; s = a; }
   if (!/^[a-z0-9.-]+$/.test(s) || !s.includes('.') || s.startsWith('.') || s.includes('..')) return null;
   const site = siteOf(s);
   return getPublicSuffix(site, { allowPrivateDomains: true }) === site ? null : site; // "github.io": every site below it has its own owner
@@ -42,7 +46,7 @@ export function onSite(domain: string, site: string): boolean {
 /** Why a site may not be handed off, or null when it may. */
 export function blockedSite(site: string): string | null {
   const s = bareHost(site);
-  if (NEVER.some((n) => onSite(s, n))) return `${s} is an account or email login: sign in to it on the server directly (live view), never by handoff.`;
+  if (NEVER.some((n) => onSite(s, n)) || NEVER_NAMES.includes(getDomainWithoutSuffix(s) ?? '')) return `${s} is an account or email login: sign in to it on the server directly (live view), never by handoff.`;
   return null;
 }
 

@@ -192,6 +192,40 @@ type Msg = { jsonrpc?: string; id?: number | string | null; method?: string; par
 /** The error is the agent process ending (Acp's exit), not an answer of the agent: only then its stderr says why. */
 export const acpExited = (e: unknown): boolean => !!(e as { exited?: unknown } | null)?.exited;
 
+/** An ACP error answer's text: its message, and the agent's own words in `data` when the message alone names nothing
+ *  ("Internal error" from Qwen Code and Gemini CLI, with the API's answer in `data.details`). Bounded, no control
+ *  characters (pure, tested). */
+export function acpErrorMessage(error: { message?: unknown; data?: unknown } | null | undefined): string {
+  const clean = (v: unknown) => (typeof v === 'string' ? unwrapJsonError(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : '');
+  const message = clean(error?.message) || 'ACP error';
+  const data = error?.data as { details?: unknown; message?: unknown } | string | null | undefined;
+  const details = typeof data === 'string' ? clean(data) : clean(data?.details) || clean(data?.message);
+  const text = details && !message.includes(details) && !details.includes(message) ? `${message}: ${details}` : details.includes(message) ? details : message;
+  return text.length > 500 ? `${clip(text, 499)}…` : text;
+}
+
+/** An API's error answer passed on as JSON text (Gemini CLI hands over Google's `{"error":{"message":"{\n \"error\":
+ *  {\"code\": 403, …}}"}}`, the inner one encoded again): its innermost message, with the HTTP code in front when the
+ *  answer names one ("403 Permission denied on the service."). Any other text stays as it is (pure, tested). */
+export function unwrapJsonError(text: string): string {
+  let v = text.trim();
+  let code: unknown;
+  for (let i = 0; i < 4 && v.startsWith('{'); i++) {
+    let o: { error?: unknown; message?: unknown; code?: unknown } | null;
+    try {
+      o = JSON.parse(v);
+    } catch {
+      break;
+    }
+    const e = (o && typeof o.error === 'object' && o.error ? o.error : o) as { message?: unknown; code?: unknown } | null;
+    if (typeof e?.code === 'number') code = e.code;
+    if (typeof e?.message !== 'string' || !e.message.trim()) break;
+    v = e.message.trim();
+  }
+  if (v === text.trim()) return text;
+  return typeof code === 'number' && !v.startsWith(String(code)) ? `${code} ${v}` : v;
+}
+
 /** A minimal ACP client over a child's stdio (agy, and every agent of the acp engine, acpagents.ts). Requests from the
  *  agent go to `onRequest` (its result is the answer). */
 export class Acp {
@@ -286,7 +320,7 @@ export class Acp {
     if (!p) return;
     this.pending.delete(m.id);
     if (this.prompts.delete(m.id) && !this.prompts.size) this.session.on({ type: 'turnEnd' });
-    if (m.error) p.reject(Object.assign(new Error(m.error.message || 'ACP error'), { code: m.error.code, data: m.error.data }));
+    if (m.error) p.reject(Object.assign(new Error(acpErrorMessage(m.error)), { code: m.error.code, data: m.error.data }));
     else p.resolve(m.result);
   }
 
@@ -463,6 +497,36 @@ function acpEditStats(u: Record<string, unknown>, input: Record<string, unknown>
 }
 
 /** One tool call as a Dreamshift tool event; null for the taskdesk tools themselves (they show as their own cards). */
+/** pi-acp's start banner: "pi v1.8.0" and "---", its context and skills sections, or only its line "New version
+ *  available: v1.10.0 (installed v1.8.0). Run: `npm i -g …`" (with quietStartup). */
+export function isPiPrelude(text: string): boolean {
+  return /^pi v\d+\.\d+\.\d+\S*\n---\n/.test(text) || /^New version available: v\d[^\n]* \(installed v\d[^\n]*\)\. Run: `npm i -g @earendil-works\/pi-coding-agent`\n?$/.test(text);
+}
+
+/** The note before the next message of a resumed ACP session whose last turn the person stopped. An agent keeps the
+ *  stopped request in its session (Pi, OpenCode), and without it the next turn first ran that request again (#5785). */
+export const AFTER_STOP_NOTE = '(The person pressed Stop during your previous answer, so that request has ended. Do not go back to it unless the message below asks for it.)';
+
+/** Whether the turn before the current message(s) ended with the person's Stop: reading back from the end, past the
+ *  current messages, a Stop row comes before any earlier message of the person. */
+export function stoppedLastTurn(events: { kind: string; act?: string }[]): boolean {
+  let i = events.length - 1;
+  while (i >= 0 && events[i].kind === 'user') i--;
+  for (; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'activity' && e.act === 'stop') return true;
+    if (e.kind === 'user') return false;
+  }
+  return false;
+}
+
+/** Gemini CLI and Qwen Code name an MCP tool only in its title: "report_done (taskdesk MCP Server)", Qwen with
+ *  ": <arguments>" after it. The row then reads like any MCP tool's, not the raw title. */
+export function mcpFromTitle(title: string): { server: string; tool: string } | null {
+  const m = title.match(/^([A-Za-z0-9_.-]+) \(([A-Za-z0-9_.-]+) MCP Server\)(?::|$)/);
+  return m ? { server: m[2], tool: m[1] } : null;
+}
+
 export function toolEvent(u: Record<string, unknown>, servers: string[] = []): ToolEv | null {
   // agy names the tool in `name`; standard ACP has none (Grok Build names it in `_meta["x.ai/tool"].name`).
   const name = str(u.name) || str(((u._meta as Record<string, unknown> | undefined)?.['x.ai/tool'] as { name?: unknown } | undefined)?.name);
@@ -472,7 +536,7 @@ export function toolEvent(u: Record<string, unknown>, servers: string[] = []): T
   const done = status === 'completed' || status === 'failed';
   const exit = (u.rawOutput as { exit_code?: unknown } | undefined)?.exit_code;
   const failed = status === 'failed' || (typeof exit === 'number' && exit !== 0);
-  const json = (v: unknown, max = 4000) => JSON.stringify(v, null, 2).slice(0, max);
+  const json = (v: unknown, max = 4000) => clip(JSON.stringify(v, null, 2), max);
   // A finished call: its result, whether it failed, and for the item its status and exit code.
   // The kept tail of a result never starts on the second half of an emoji.
   const finish = (ev: ToolEv): ToolEv => (done ? { ...ev, result: resultText(u).slice(-4000).replace(/^[\uDC00-\uDFFF]/, ''), isError: failed, status: failed ? 'failed' : 'completed', ...(typeof exit === 'number' ? { exitCode: exit } : {}) } : ev);
@@ -515,7 +579,7 @@ export function toolEvent(u: Record<string, unknown>, servers: string[] = []): T
     const file = str(input.Path) || str(input.path) || str(input.file_path) || str(loc[0]?.path);
     return finish({ kind: 'tool', name: name === 'write_file' ? 'Write' : 'Edit', summary: file, input: json(input), ...(file ? { file } : {}), ...acpEditStats(u, input, name === 'write_file') });
   }
-  const mcp = splitMcpTool(name, servers);
+  const mcp = splitMcpTool(name, servers) ?? (name ? null : mcpFromTitle(str(u.title)));
   if (mcp) return finish({ kind: 'tool', name: `mcp__${mcp.server}__${mcp.tool}`, summary: oneLine(str(input.toolSummary)) || toolItem({ name: `mcp__${mcp.server}__${mcp.tool}`, input }).label, input: json(input) });
   const label = name || str(u.title) || 'tool';
   return finish({ kind: 'tool', name: label, summary: oneLine(str(input.toolSummary) || str(u.title) || ''), input: json(input) });
@@ -534,6 +598,8 @@ export class Updates {
   /** Each open tool call as all its updates so far: ACP sends only what changed (Grok Build: a status and the output
    *  without the command), so a later update must not wipe the name and input of the row. */
   private calls = new Map<string, Record<string, unknown>>();
+  /** Whether a text chunk of the answer came already (pi-acp's start banner comes only before it). */
+  private answered = false;
   /** Thinking chunks since the last other update, and when the first came. */
   private thought = '';
   private thoughtFrom = 0;
@@ -603,7 +669,12 @@ export class Updates {
         // so ACP clients do not concatenate them into the assistant's reply text.
         if ((u._meta as { piAcp?: { notify?: unknown } } | undefined)?.piAcp?.notify) return;
         const c = u.content as { type?: string; text?: string } | undefined;
-        if (c?.type === 'text' && c.text) this.text += c.text;
+        if (c?.type !== 'text' || !c.text) return;
+        // pi-acp sends its start banner (version, context files, an update notice) untagged as the first chunk of a new
+        // session's first answer (#5785): it is no part of the reply.
+        if (!this.answered && isPiPrelude(c.text)) return;
+        this.answered = true;
+        this.text += c.text;
         return;
       }
       case 'tool_call':

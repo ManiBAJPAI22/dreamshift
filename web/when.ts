@@ -91,6 +91,8 @@ export function suggestWhen(text: string, nowMs = Date.now(), max = 8): Suggesti
     const n = NUMBERS[rel[1]] ?? Number(rel[1].replace(',', '.'));
     const prefix = rel[2];
     const word = rel[1] === 'an' ? 'a' : rel[1].replace(',', '.');
+    // Two digits after a dot are a time first: "17.30" is 17:30, then 17.3 hours.
+    if (/[.,]\d\d$/.test(s) && exact !== null) add(labelFor(s, exact, now), exact);
     // A unit typed in full or as its short form comes first: "2 m" → minutes, then months.
     const units = [...REL_UNITS].sort((a, b) => Number(b.aliases.some(alias => alias === prefix)) - Number(a.aliases.some(alias => alias === prefix)));
     for (const u of units) {
@@ -121,7 +123,7 @@ export function suggestWhen(text: string, nowMs = Date.now(), max = 8): Suggesti
         const hour = Number(m[2]);
         const shown = candidate.part && candidate.time?.[0];
         const half = (shown === 24 && hour === 12) || shown === hour + 24 ? 'am' : shown === hour + 12 ? 'pm' : null;
-        add(half ? `${name} ${hourLabel(hour, half)}` : label, resolveReminder(candidate, nowMs));
+        add(half ? `${name} ${hourLabel(hour === 0 ? 12 : hour, half)}` : label, resolveReminder(candidate, nowMs));
       }
     }
     if (intent?.kind === 'wall' && intent.ambiguousHour) addClockReadings(cap(m[1]), intent);

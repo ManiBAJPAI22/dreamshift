@@ -236,7 +236,7 @@ export function safeTokenEndpoint(u) {
 }
 
 async function tokenRequest(endpoint, params, entry, f = fetch, { sleep } = {}) {
-  if (!safeTokenEndpoint(endpoint)) throw new Error(`the token endpoint is not an https address (${String(endpoint).slice(0, 100)})`)
+  if (!safeTokenEndpoint(endpoint)) throw new Error(`the token endpoint is not an https address (${cutText(endpoint, 100)})`)
   const body = new URLSearchParams({ ...params, client_id: entry.clientId })
   const headers = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }
   if (entry.clientSecret) body.set('client_secret', entry.clientSecret)
@@ -400,7 +400,7 @@ export async function startLogin(name, { redirect = LOCAL_REDIRECT, clientId: ho
     const j = await r.json().catch(() => ({}))
     // Say the service's own reason (Dropbox: only pre-registered partners; Vercel, Intercom, Square: this return
     // address is not on their list), not just the status.
-    const why = typeof j.error_description === 'string' ? j.error_description.slice(0, 200) : typeof j.error === 'string' ? j.error : ''
+    const why = typeof j.error_description === 'string' ? cutText(j.error_description, 200) : typeof j.error === 'string' ? j.error : ''
     if (!r.ok || !j.client_id) throw new Error(`${name}: client registration failed (${r.status}${why ? `: ${why}` : ''})`)
     clientId = j.client_id
     clientSecret = j.client_secret
@@ -917,7 +917,8 @@ function freeFromCache(store, name, body) {
     else if (m.method === 'tools/list' && cache?.tools && !m.params?.cursor) answers.push({ jsonrpc: '2.0', id: m.id, result: { tools: cache.tools } })
     else return null
   }
-  return Array.isArray(j) ? answers : (answers[0] ?? null)
+  if (!answers.length) return { status: 202, body: '' }
+  return { status: 200, body: Array.isArray(j) ? answers : answers[0] }
 }
 
 /** Keeps a connector's free answers (initialize, tools/list) for the time its credential is sealed. */
@@ -1019,7 +1020,7 @@ export function serve({ hosts, port = gatewayPort(), single, runCommand = () => 
       // kept at the last one.
       if (sealed) {
         const cached = freeFromCache(store, name, body)
-        if (cached) return send(res, 200, cached)
+        if (cached) return send(res, cached.status, cached.body)
       }
     }
     // Sealed: a server still running from before (it had the clear sign-in) stops.
@@ -1132,7 +1133,7 @@ export async function checkConnector(name, { port = gatewayPort(), person: p = o
       msg = j?.error?.message ?? null
     } catch {}
     if (r.ok && !msg) return { name, ok: true }
-    return { name, ok: false, error: (msg ?? `the gateway answered ${r.status}`).replace(/: taskdesk gateway login .*$/, '').slice(0, 300) }
+    return { name, ok: false, error: cutText((msg ?? `the gateway answered ${r.status}`).replace(/: taskdesk gateway login .*$/, ''), 300) }
   } catch (e) {
     return { name, ok: false, error: `gateway not reachable (${e.message})` }
   }

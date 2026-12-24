@@ -13,11 +13,11 @@ import path from 'node:path';
 import { MEDIA_MAX, readMediaFor } from './routes/media.ts';
 import { addChannelApi } from './routes/channels.ts';
 import { getPerson, isMultiplayer } from './people.ts';
-import { asideUrls, botTaken, claimCode, dropCodes, inOrder, inbound, keyOf, linkCode, ownWords, personOfKey, registerChannel, saveFile, say, store, type Channel } from './channels.ts';
+import { asideUrls, BOLD, BOLD_ITALIC, BOLD_UNDER, botTaken, claimCode, dropCodes, inOrder, inbound, keyOf, linkCode, ownWords, personOfKey, registerChannel, saveFile, say, store, unbold, type Channel } from './channels.ts';
 import { serverTextIn } from '../web/i18n/server.ts';
 import { clip } from '../web/imagerefs.ts';
 
-/** The bot's command menu (setMyCommands); German comes from web/i18n/de/server.ts. */
+/** The bot's command menu (setMyCommands); the app's other languages come from web/i18n/<language>/server.ts. */
 const TG_COMMANDS = [
   { command: 'new', description: 'Start a fresh chat' },
   { command: 'stop', description: 'Stop what the agent does' },
@@ -60,25 +60,39 @@ async function call<T>(token: string, method: string, body?: Record<string, unkn
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Markdown as Telegram HTML: bold, italic, strike, code, code blocks, links; everything else escaped. A link's address
- *  and a bare one are set aside like code, so no mark rule runs inside them (`asideUrls`). */
+ *  and a bare one are set aside like code, so no mark rule runs inside them (`asideUrls`). `\u0000` goes first, as in
+ *  `toChatText`: it is the mark a part set aside carries, so a message that holds one of its own would be read as such
+ *  a part and come back as another part's text. */
 export function toTelegram(md: string): string {
   const blocks: string[] = [];
-  let s = md.replace(/\r/g, '').replace(/```(?:[^\s`]*[ \t]*\n)?([\s\S]*?)```/g, (_m, code: string) => `\u0000${blocks.push(`<pre>${esc(code.replace(/\n$/, ''))}</pre>`) - 1}\u0000`);
-  s = s.replace(/`([^`\n]+)`/g, (_m, code: string) => `\u0000${blocks.push(`<code>${esc(code)}</code>`) - 1}\u0000`);
+  let s = md.replace(/[\r\u0000]/g, '').replace(/```(?:[^\s`]*[ \t]*\n)?([\s\S]*?)```/g, (_m, code: string) => `\u0000${blocks.push(`<pre>${esc(code.replace(/\n$/, ''))}</pre>`) - 1}\u0000`);
   const aside = (m: string) => `\u0000${blocks.push(m) - 1}\u0000`;
+  // Code keeps its backslashes. A Markdown escape (`\*`, `\_`, `\#`: a backslash before ASCII punctuation) is that
+  // character as text, matched in one pass with inline code so no mark rule reads it and an escaped backtick opens no
+  // code span. Telegram's HTML has no marks of its own, so the character shows as it is. A quote is `&quot;`: it may
+  // land in a link's `href="…"`.
+  s = s.replace(/`([^`\n]+)`|\\([!-/:-@[-`{-~])/g, (_m, code: string | undefined, c: string | undefined) =>
+    aside(code !== undefined ? `<code>${esc(code)}</code>` : c === '"' ? '&quot;' : esc(c!)),
+  );
   s = esc(s)
-    .replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>')
-    .replace(/!\[[^\]]*\]\(([^)]+)\)/g, (_m, url: string) => aside(url))
-    .replace(/\[([^\]]+)\]\((https?:(?:[^()\s]|\([^()\s]*\))+)\)/g, (_m, label: string, url: string) => `<a href="${aside(url.replace(/"/g, '&quot;'))}">${label}</a>`);
+    .replace(/^#{1,6}\s+(.+)$/gm, (_m, h: string) => `<b>${unbold(h)}</b>`)
+    .replace(/!\[[^\]]*\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_m, url: string) => aside(url))
+    .replace(/\[([^\]]+)\]\((https?:(?:[^()\s]|\([^()\s]*\))+)\)/gi, (_m, label: string, url: string) => `<a href="${aside(url.replace(/"/g, '&quot;'))}">${label}</a>`);
   s = asideUrls(s, aside)
-    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-    .replace(/__(.+?)__/g, '<b>$1</b>')
+    .replace(BOLD_ITALIC, '<b><i>$1$2$3$4</i></b>')
+    .replace(BOLD, '<b>$1</b>')
+    .replace(BOLD_UNDER, '<b>$1</b>')
     .replace(/~~(.+?)~~/g, '<s>$1</s>')
-    // A single star marks emphasis only with no space inside next to it, as in Markdown: `*.log and *.tmp` and `5 * 60 * 1000` keep their stars.
+    // A single star or underscore marks emphasis only with no space inside next to it, as in Markdown: `*.log and *.tmp`, `5 * 60 * 1000` and `_ a _ and _ b _` keep their marks.
     .replace(/(^|[\s(])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?=[\s).,:;!?]|$)/g, '$1<b>$2</b>')
-    .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,:;!?]|$)/g, '$1<i>$2</i>')
+    // Next to a mark made above (`## _word_`, `**bold _word_**`, `[_word_](…)`) the underscore touches a tag, not a space.
+    // Only text may stand between the two underscores there, so the italic never crosses a tag.
+    .replace(/(^|[\s(>])_([^\s_<>](?:[^_\n<>]*[^\s_<>])?)_(?=[\s).,:;!?<]|$)/g, '$1<i>$2</i>')
+    .replace(/(^|[\s(])_([^\s_](?:[^_\n]*[^\s_])?)_(?=[\s).,:;!?]|$)/g, '$1<i>$2</i>')
     .replace(/\n{3,}/g, '\n\n');
-  return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)]).trim();
+  // A part set aside may hold another one (an escape inside a link's address, which is set aside too): restore both.
+  const back = (t: string): string => t.replace(/\u0000(\d+)\u0000/g, (m, i: string) => (blocks[Number(i)] === undefined ? m : back(blocks[Number(i)])));
+  return back(s).trim();
 }
 
 
@@ -126,7 +140,10 @@ export function telegramLink(person: string | null): TelegramStatus {
 export function setTelegramAllow(person: string | null, ids: unknown): TelegramStatus {
   const list = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x ?? '').trim());
   if (list.some((x) => !/^\d{3,15}$/.test(x))) throw new Error('Telegram user ids are numbers.');
-  files.write(person, { allow: [...new Set(list)] });
+  // The chat's reply address follows the list (a private chat's id is the user's id): an account taken off it gets
+  // nothing more, scheduled runs included, until an allowed account writes.
+  const { chatId } = files.read(person);
+  files.write(person, { allow: [...new Set(list)], ...(chatId && !list.includes(chatId) ? { chatId: null } : {}) });
   return telegramStatus(person);
 }
 
@@ -189,8 +206,10 @@ async function connect(person: string | null) {
         // Long polling and a webhook exclude each other: a webhook left from elsewhere would block getUpdates.
         await call(sec.token, 'deleteWebhook', {});
         await call(sec.token, 'setMyCommands', { commands: TG_COMMANDS }).catch(() => {});
-        // Telegram shows the menu in the language of the person's Telegram app: German gets its own.
-        await call(sec.token, 'setMyCommands', { commands: TG_COMMANDS.map((c) => ({ ...c, description: serverTextIn('de', c.description) })), language_code: 'de' }).catch(() => {});
+        // Telegram shows the menu in the language of the person's Telegram app: each of the app's languages gets its own.
+        for (const lang of ['de', 'es', 'fr'] as const) {
+          await call(sec.token, 'setMyCommands', { commands: TG_COMMANDS.map((c) => ({ ...c, description: serverTextIn(lang, c.description) })), language_code: lang }).catch(() => {});
+        }
         conn.state = 'connected';
         conn.error = undefined;
         console.log(`[telegram] ${key}: connected as @${cfg.bot}`);

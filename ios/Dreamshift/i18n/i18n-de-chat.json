@@ -142,6 +142,7 @@
  "Approved with your passkey": "Mit deinem Passkey freigegeben",
  "You replied below": "Du hast unten geantwortet",
  "Answered by Dreamshift": "Von Dreamshift beantwortet",
+ "Done by itself": "Von selbst erledigt",
  "Explain this": "Das erklären",
  "Shows the card": "Zeigt die Karte",
  "now": "jetzt",
@@ -228,6 +229,7 @@
  "Reminder set · back {when}": "Erinnerung gesetzt · zurück {when}",
  "Reminder set": "Erinnerung gesetzt",
  "Started as a new chat": "Als neuer Chat gestartet",
+ "Back in Bots": "Zurück bei den Bots",
  "Back in Scheduled": "Zurück in Geplant",
  "Archived": "Archiviert",
  "Voice message not sent: {error}": "Sprachnachricht nicht gesendet: {error}",
@@ -759,7 +761,7 @@
  "Question on next step {n} · {label}": "Frage zu Schritt {n} · {label}",
  "Start {n} steps": "{n} Schritte starten",
  "Start 1 step": "1 Schritt starten",
- "Start step 1": "Schritt 1 starten",
+ "Start: {step}": "Starten: {step}",
  "Starts the ticked steps": "Startet die angehakten Schritte",
  "Starts the first, recommended step": "Startet den ersten, empfohlenen Schritt",
  "Type it in the reply box; ticked steps take it along as their note": "Im Eingabefeld schreiben; angehakte Schritte nehmen den Text als Notiz mit",
@@ -801,5 +803,12 @@
  "Form": "Formular",
  "1 to-do open": "1 To-do offen",
  "{n} to-dos open": "{n} To-dos offen",
- "Show card": "Karte zeigen"
+ "Show card": "Karte zeigen",
+  "File not found on this server": "Datei auf diesem Server nicht gefunden",
+  "Sends when you are back online": "Wird gesendet, sobald du wieder online bist",
+  "Puts the text back into the reply box": "Legt den Text zurück ins Antwortfeld",
+  "Sends the message again": "Sendet die Nachricht noch einmal",
+  "Message from {name}": "Nachricht von {name}",
+  "Allowed": "Erlaubt",
+  "Declined": "Abgelehnt"
 }

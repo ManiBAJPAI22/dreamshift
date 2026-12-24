@@ -1,9 +1,35 @@
 // The setup checklist's rules: which items show where, how a state is decided, and what the setup agent gets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SETUP_ITEMS, applyAction, isDesktopAgent, isMailConnector, itemsFor, localAwakeState, localCuaState, loginsState, openItems, phoneState, resolve, resolveOne, serverCuaState, type Stored } from './setupitems.ts';
+import { SETUP_ITEMS, applyAction, isDesktopAgent, isMailConnector, itemsFor, localCuaState, loginsState, messengerState, openItems, phoneState, resolve, resolveOne, serverCuaState, type Stored } from './setupitems.ts';
 
 const empty: Stored = { skipped: {}, done: {} };
+
+test('the messenger item: any messenger linked with someone allowed counts, not only WhatsApp', () => {
+  const off = { available: true, linked: false, allowed: 0, connected: false };
+  const all = (over: Record<string, Partial<typeof off>>) =>
+    ['WhatsApp', 'Telegram', 'Slack', 'Discord', 'Email'].map((label) => ({ label, ...off, ...(over[label] ?? {}) }));
+  // A fresh setup: nothing linked.
+  assert.deepEqual(messengerState(all({})), { ok: false });
+  // Telegram alone, with the person allowed: done, WhatsApp never linked.
+  assert.deepEqual(messengerState(all({ Telegram: { linked: true, allowed: 1, connected: true } })), { ok: true, detail: 'Telegram' });
+  // Linked but nobody may write yet: not done (no one can reach an agent).
+  assert.deepEqual(messengerState(all({ WhatsApp: { linked: true, allowed: 0, connected: true } })), { ok: false });
+  // Two ready, one offline right now.
+  assert.deepEqual(messengerState(all({ WhatsApp: { linked: true, allowed: 2, connected: false }, Email: { linked: true, allowed: 1, connected: true } })), { ok: true, detail: 'WhatsApp (offline now), Email' });
+  // Every messenger off on this server: not applicable; one still on keeps the item.
+  assert.equal(messengerState(all({}).map((m) => ({ ...m, available: false }))).na, 'Turned off on this server');
+  assert.deepEqual(messengerState(all({}).map((m) => ({ ...m, available: m.label === 'Slack' }))), { ok: false });
+});
+
+test('the messenger item keeps the id whatsapp, so a saved Later or No stays after the upgrade', () => {
+  const item = SETUP_ITEMS.find((i) => i.id === 'whatsapp')!;
+  assert.equal(item.title, 'Messenger apps');
+  assert.equal(item.manual.open, 'chats');
+  for (const m of ['WhatsApp', 'Telegram', 'Slack', 'Discord', 'Email']) assert.ok(item.agent.how.includes(m), m);
+  assert.equal(resolveOne('whatsapp', { ok: false }, applyAction(empty, 'whatsapp', 'skip', 'person', undefined, 3)).state, 'skipped');
+  assert.equal(resolveOne('whatsapp', { ok: false }, applyAction(empty, 'whatsapp', 'decline', 'person', undefined, 3)).state, 'declined');
+});
 
 test('the phone item: only with the Dreamshift network (the phone app needs a Dreamshift server)', () => {
   assert.deepEqual(phoneState({ mesh: false, phones: [], seen: false }), { ok: false, na: 'The phone app needs a Dreamshift server' });
@@ -38,8 +64,8 @@ test('the passwords item names the password manager really connected', () => {
 test('items only show where they can exist', () => {
   const mac = itemsFor('mac', undefined, 'darwin').map((i) => i.id);
   const server = itemsFor('server').map((i) => i.id);
-  assert.ok(mac.includes('cua') && mac.includes('chrome') && mac.includes('dictation') && mac.includes('awake') && !mac.includes('mac') && !mac.includes('logins'));
-  assert.ok(server.includes('mac') && server.includes('logins') && server.includes('import') && !mac.includes('import') && server.includes('cua') && !server.includes('chrome') && server.includes('dictation') && server.includes('awake'));
+  assert.ok(mac.includes('cua') && mac.includes('chrome') && mac.includes('dictation') && !mac.includes('mac') && !mac.includes('logins'));
+  assert.ok(server.includes('mac') && server.includes('logins') && server.includes('import') && !mac.includes('import') && server.includes('cua') && !server.includes('chrome') && server.includes('dictation'));
   for (const id of ['model', 'github', 'place', 'desktop', 'folders', 'connectors', 'mail', 'iphone', 'whatsapp', 'notify']) assert.ok(mac.includes(id as never) && server.includes(id as never), id);
 });
 
@@ -84,12 +110,12 @@ test('applyAction keeps the setup task', () => {
 });
 
 test('the order on a local install: model, GitHub, then the server offer (security is server only), the desktop app before the rest, notifications last', () => {
-  assert.deepEqual(SETUP_ITEMS.map((i) => i.id), ['model', 'security', 'github', 'place', 'desktop', 'folders', 'import', 'connectors', 'chrome', 'logins', 'mail', 'cua', 'dictation', 'mac', 'iphone', 'whatsapp', 'awake', 'notify']);
+  assert.deepEqual(SETUP_ITEMS.map((i) => i.id), ['model', 'security', 'github', 'place', 'desktop', 'folders', 'import', 'connectors', 'chrome', 'logins', 'mail', 'cua', 'dictation', 'mac', 'iphone', 'whatsapp', 'notify']);
   assert.ok(SETUP_ITEMS.find((i) => i.id === 'mail')?.optional);
 });
 
 test('on a server: model, GitHub, its security, passwords and the phone first, then the rest in the list order', () => {
-  assert.deepEqual(itemsFor('server').map((i) => i.id), ['model', 'github', 'security', 'logins', 'iphone', 'place', 'desktop', 'folders', 'import', 'connectors', 'mail', 'dictation', 'mac', 'cua', 'awake', 'whatsapp', 'notify']);
+  assert.deepEqual(itemsFor('server').map((i) => i.id), ['model', 'github', 'security', 'logins', 'iphone', 'place', 'desktop', 'folders', 'import', 'connectors', 'mail', 'dictation', 'mac', 'cua', 'whatsapp', 'notify']);
   assert.deepEqual(itemsFor('mac').slice(0, 4).map((i) => i.id), ['model', 'place', 'github', 'mail'], 'a computer: the order of the setup session');
   assert.ok(SETUP_ITEMS.filter((i) => i.recommended).every((i) => i.optional));
 });
@@ -184,7 +210,7 @@ test('connecting a computer: the desktop app and a join, never git clone + insta
     // Only the warning against it may name a checkout install.
     const rest = text.replace(/never offer git clone[^)]*\)/gi, '');
     assert.ok(!/git clone|install\.sh|TASKDESK_JOIN/.test(rest), `${id} names no checkout install`);
-    for (const file of ['Taskdesk-arm64.dmg', 'Taskdesk-x64.dmg', 'TaskdeskSetup.exe', 'Taskdesk-x86_64.AppImage']) assert.ok(text.includes(file), `${id}: ${file}`);
+    for (const file of ['Dreamshift-arm64.dmg', 'Dreamshift-x64.dmg', 'DreamshiftSetup.exe', 'Dreamshift-x86_64.AppImage']) assert.ok(text.includes(file), `${id}: ${file}`);
   }
   const mac = itemsFor('server').find((i) => i.id === 'mac')!;
   assert.match(mac.agent.how, /^First read `GET \/api\/mac`/);
@@ -200,10 +226,15 @@ test('setup session: own server first on a computer, GitHub only for software de
   const ids = (l: { id: string }[]) => l.map((i) => i.id);
   const mac = itemsFor('mac');
   const everyday = sessionItems(mac, { platform: 'mac', developer: false });
-  assert.deepEqual(ids(everyday.ask).slice(0, 6), ['place', 'mail', 'chrome', 'iphone', 'whatsapp', 'dictation']);
+  // Mail and calendar are an option of the connectors card: no step of their own, connectors take their place.
+  assert.deepEqual(ids(everyday.ask).slice(0, 6), ['place', 'connectors', 'chrome', 'iphone', 'whatsapp', 'dictation']);
+  assert.ok(!ids(everyday.ask).includes('mail') && !ids(everyday.later).includes('mail'));
+  // Connectors done already: mail is asked on its own again.
+  assert.ok(ids(sessionItems(mac.filter((i) => i.id !== 'connectors'), { platform: 'mac' }).ask).includes('mail'));
+  assert.ok(!ids(sessionItems(itemsFor('server'), { platform: 'server' }).ask).includes('mail'));
   assert.deepEqual(ids(everyday.later), ['github', 'notify']);
   const dev = sessionItems(mac, { platform: 'mac', developer: true });
-  assert.deepEqual(ids(dev.ask).slice(0, 3), ['place', 'github', 'mail']);
+  assert.deepEqual(ids(dev.ask).slice(0, 3), ['place', 'github', 'connectors']);
   assert.deepEqual(ids(dev.later), ['notify']);
   // Not answered yet: GitHub is still asked.
   assert.ok(ids(sessionItems(mac, { platform: 'mac' }).ask).includes('github'));
@@ -226,7 +257,7 @@ test('setup session: own server first on a computer, GitHub only for software de
 
 test('computer use on this computer: a Windows PC or a Linux desktop needs no macOS switches', () => {
   assert.deepEqual(localCuaState({ installed: true, connector: true, perms: null }), { ok: true, detail: 'Ready' });
-  assert.deepEqual(localCuaState({ installed: true, connector: false, perms: null }), { ok: false, detail: 'Connector not added (taskdesk add cua-driver)' });
+  assert.deepEqual(localCuaState({ installed: true, connector: false, perms: null }), { ok: false, detail: 'Connector not added (Settings › Connectors: Cua Driver)' });
   assert.deepEqual(localCuaState({ installed: false, connector: true, perms: null }), { ok: false, detail: 'Cua Driver is not installed' });
   assert.deepEqual(localCuaState({ installed: true, connector: true, perms: { accessibility: true, screenRecording: false } }), { ok: false, detail: 'Allow Screen Recording' }, 'a Mac still needs both');
 });
@@ -246,6 +277,9 @@ test('computer use on a server: about the person\'s computer, back on the list a
   assert.deepEqual(serverCuaState({ allowed: false, computer: true, cua: false, mac: { accessibility: true, screenRecording: true } }), { ok: false, detail: 'Waiting for your yes to computer use' }, 'no yes, no tick');
   // A yes with Cua Driver not installed yet: an open item the setup agent offers, not gone.
   assert.equal(resolveOne('cua', serverCuaState({ allowed: true, computer: true, cua: false }), empty).state, 'todo');
+  // A failed first install on a Windows desktop app: why, and when it tries again by itself.
+  const failed = resolveOne('cua', serverCuaState({ allowed: true, computer: true, cua: false, windows: { rateLimit: true, retryAt: 5 } }), empty);
+  assert.deepEqual([failed.state, failed.detail, failed.retryAt], ['todo', "GitHub's rate limit stopped the Cua Driver install on your computer.", 5]);
 });
 
 test('#1334: setup prompt and security item keep internal notes and tool names out of the chat', async () => {
@@ -293,16 +327,9 @@ test('background setup work: start marks running, detected check promotes to don
   assert.match(prompt, /- Background:/);
 });
 
-test('itemsFor: keep awake is included on macOS, Linux and Windows local services', () => {
-  assert.ok(itemsFor('mac', undefined, 'darwin').some((i) => i.id === 'awake'));
-  assert.ok(itemsFor('mac', undefined, 'linux').some((i) => i.id === 'awake'));
-  assert.ok(itemsFor('mac', undefined, 'win32').some((i) => i.id === 'awake'));
-  assert.ok(itemsFor('mac', undefined, 'linux').some((i) => i.id === 'chrome'));
-});
-
 test('phone: only what a computer must do is marked companion; the rest works from the phone (TAS-291)', () => {
   const companion = SETUP_ITEMS.filter((i) => i.phone).map((i) => i.id).sort();
-  assert.deepEqual(companion, ['awake', 'chrome', 'cua', 'desktop', 'import', 'mac']);
+  assert.deepEqual(companion, ['chrome', 'cua', 'desktop', 'import', 'mac']);
   for (const id of ['model', 'github', 'security', 'logins', 'iphone', 'folders', 'connectors', 'mail', 'whatsapp', 'notify'] as const) {
     assert.equal(SETUP_ITEMS.find((i) => i.id === id)?.phone, undefined, id);
   }
@@ -315,41 +342,6 @@ test('the setup agent writes in the app language until the person writes', async
   const { setupAgentPrompt } = await import('./setupPrompt.ts');
   assert.match(setupAgentPrompt({ platform: 'server', items: SETUP_ITEMS, name: 'Jan Example', language: 'de' }), /write in German, the language of Jan's Dreamshift app/);
   assert.match(setupAgentPrompt({ platform: 'server', items: SETUP_ITEMS, name: 'Jan Example' }), /write in English, the language of Jan's Dreamshift app/);
-});
-
-test('serverAwakeState: keep awake on a server is the person\'s computer\'s own', async () => {
-  const { serverAwakeState } = await import('./setupitems.ts');
-  assert.equal(serverAwakeState({ paired: false, computers: [] }).ok, false);
-  assert.equal(serverAwakeState({ paired: true, computers: [] }).detail, 'Your computer is offline');
-  const mac = (awake: { on: boolean; ready: boolean } | null) => ({ platform: 'mac' as const, awake });
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [mac({ on: true, ready: true })] }), { ok: true, detail: 'On' });
-  // A Mac without the sudoers rule: the one-time step is still open.
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [mac({ on: true, ready: false })] }), { ok: false, detail: 'Needs a one-time step on your computer' });
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [mac({ on: false, ready: true })] }), { ok: false, detail: 'Turned off on your computer' });
-  // A Windows or Linux desktop app without an awake report (older app) holds itself awake while it works.
-  assert.equal(serverAwakeState({ paired: true, computers: [{ platform: 'windows', awake: null }] }).ok, true);
-  assert.equal(serverAwakeState({ paired: true, computers: [{ platform: 'linux', awake: null }] }).ok, true);
-  // A Windows or Linux desktop app that reports awake: on ticks, off shows turned off.
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [{ platform: 'windows', awake: { on: true, ready: true } }] }), { ok: true, detail: 'On' });
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [{ platform: 'windows', awake: { on: false, ready: true } }] }), { ok: false, detail: 'Turned off on your computer' });
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [{ platform: 'linux', awake: { on: false, ready: true } }] }), { ok: false, detail: 'Turned off on your computer' });
-  // A Mac that says nothing runs an older service: no tick until it is updated.
-  assert.deepEqual(serverAwakeState({ paired: true, computers: [mac(null)] }), { ok: false, detail: 'Update Dreamshift on your computer' });
-  // The command asks for the password in macOS's own window (no terminal there) and checks the rule before it is live.
-  const cmd = itemsFor('server').find((i) => i.id === 'awake')!.agent.how;
-  assert.match(cmd, /with administrator privileges/);
-  assert.doesNotMatch(cmd, /sudo tee/);
-  assert.match(cmd, /visudo -cf \/etc\/sudoers\.d\/pmset-awake\.new && mv /);
-  // The server's own words for it: not the server's switch.
-  const item = itemsFor('server').find((i) => i.id === 'awake')!;
-  assert.match(item.agent.how, /not this server/);
-  assert.match(item.agent.how, /where: "mac"/);
-});
-
-test('keep awake on a local install is done only once this computer allows it (the setting alone is on by default)', () => {
-  assert.deepEqual(localAwakeState({ on: true, ready: true }), { ok: true, detail: 'On' });
-  assert.deepEqual(localAwakeState({ on: true, ready: false }), { ok: false, detail: 'Needs a one-time step on your computer' });
-  assert.deepEqual(localAwakeState({ on: false, ready: true }), { ok: false });
 });
 
 test('every checklist title and text a server shows has German, Spanish and French (the web shows title, about and the manual steps, the phones title, about and `phone`)', async () => {

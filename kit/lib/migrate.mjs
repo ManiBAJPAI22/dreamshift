@@ -99,11 +99,15 @@ export function ensureCompat(now = new Date(), until = COMPAT_UNTIL) {
     }
     return done
   }
+  // The shim only where the old command could be in someone's scripts: an install that puts the command on the PATH
+  // (install.sh's ~/.local/bin/taskdesk, as every claude-kit install had) or an old folder not moved yet. A desktop app
+  // install has neither, never had claude-kit, and its shim would only run a command it does not have (#5760).
+  const oldCommand = exists(path.join(HOME, '.local', 'bin', 'taskdesk')) || (exists(OLD_DIR) && !isCompatDir())
   if (!exists(OLD_DIR) && exists(CONFIG_DIR)) {
     fs.symlinkSync(CONFIG_DIR, OLD_DIR)
     done.push(`${OLD_DIR} → ${CONFIG_DIR} (old name kept as a link until ${until})`)
   }
-  if (!exists(OLD_BIN)) {
+  if (oldCommand && !exists(OLD_BIN)) {
     fs.mkdirSync(path.dirname(OLD_BIN), { recursive: true })
     fs.writeFileSync(OLD_BIN, shimText(), { mode: 0o755 })
     done.push(`${OLD_BIN} runs taskdesk (old name kept until ${until})`)

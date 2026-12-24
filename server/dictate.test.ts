@@ -11,7 +11,8 @@ process.env.HOME = dir;
 process.env.TASKDESK_DATA = path.join(dir, 'data');
 delete process.env.TASKDESK_SECRET_OPENROUTER_KEY;
 process.env.TASKDESK_SECRET_OPENAI_KEY = 'test-key';
-const { speechSeconds, hasSpeech, looksCut, transcribe, guessLanguage, legacyLanguage, needsCleanup, whisperThreads } = await import('./dictate.ts');
+const { speechSeconds, hasSpeech, looksCut, transcribe, guessLanguage, heardLanguage, legacyLanguage, needsCleanup, whisperThreads } = await import('./dictate.ts');
+const { setSpeechPrefs } = await import('./speech/prefs.ts');
 
 /** A 16 kHz mono 16-bit WAV: `loud` seconds of a 220 Hz tone at about -10 dBFS, then `quiet` seconds of silence. */
 function wav(loud: number, quiet = 0): Buffer {
@@ -143,6 +144,23 @@ test('merge: same text, a failed or far too short merge keep Voxtral\'s transcri
   }
 });
 
+test('merge: transcripts that differ only in vowel signs (Hindi, Lao) are not the same text', async () => {
+  process.env.TASKDESK_SECRET_OPENROUTER_KEY = 'or-key';
+  try {
+    for (const [first, second] of [['मुझे दान में फोन करना', 'मुझे दिन में फोन करना'], ['ມື້ນີ້ມີປາ', 'ມື້ນີ້ມືປາ']]) {
+      const calls = fakeOpenAI({ [VOX]: first, 'gpt-transcribe': second, merge: second });
+      assert.equal(await transcribe(wav(3), 'auto', { voice: true }), second);
+      assert.ok(calls.includes('merge'));
+    }
+    // The same text with an accent written as its own character needs no merge.
+    const calls = fakeOpenAI({ [VOX]: 'Schönen Gruß', 'gpt-transcribe': 'Scho\u0308nen Gruß' });
+    assert.equal(await transcribe(wav(3), 'auto', { voice: true }), 'Schönen Gruß');
+    assert.ok(!calls.includes('merge'));
+  } finally {
+    delete process.env.TASKDESK_SECRET_OPENROUTER_KEY;
+  }
+});
+
 test('OpenRouter down: the voice message goes to OpenAI; a cut Voxtral transcript gets a second try there', async () => {
   process.env.TASKDESK_SECRET_OPENROUTER_KEY = 'or-key';
   try {
@@ -205,7 +223,7 @@ async function sent(language: string): Promise<{ language: string | null; prompt
   return { language: form.get('language') as string | null, prompt: String(form.get('prompt')) };
 }
 
-test('a fixed language reaches the Automatic engines; only German and English get the mixed-language hint', async () => {
+test('a fixed language reaches the Automatic engines; only German and English, or a German speaker, get the mixed-language hint', async () => {
   const mixed = 'Deutsch und Englisch, oft gemischt.';
   // Before, only "de" and "en" were sent: Turkish or French was detected, next to a prompt that named German and English.
   for (const code of ['tr', 'fr']) {
@@ -220,10 +238,25 @@ test('a fixed language reaches the Automatic engines; only German and English ge
     assert.ok(s.prompt.startsWith(mixed));
   }
   assert.equal((await sent('pt-BR')).language, 'pt');
-  // A code Whisper does not know is detected, as before.
+  // A code Whisper does not know is detected, as before; the hint names German, so it needs a person who speaks it.
   const unknown = await sent('xx');
   assert.equal(unknown.language, null);
-  assert.ok(unknown.prompt.startsWith(mixed));
+  assert.ok(!unknown.prompt.includes(mixed), unknown.prompt);
+  // Several languages are detected too: German and English keep the hint, French and English get the vocabulary only.
+  const { setSpeechPrefs } = await import('./speech/prefs.ts');
+  try {
+    setSpeechPrefs(null, { languages: ['de', 'en'] });
+    const both = await sent('auto');
+    assert.equal(both.language, null);
+    assert.ok(both.prompt.startsWith(mixed));
+    setSpeechPrefs(null, { languages: ['fr', 'en'] });
+    const french = await sent('auto');
+    assert.equal(french.language, null);
+    assert.ok(!french.prompt.includes(mixed), french.prompt);
+    assert.ok(french.prompt.includes('Dreamshift'));
+  } finally {
+    setSpeechPrefs(null, { languages: [] });
+  }
 });
 
 test('an engine that refuses the language code is asked again without it (Voxtral refuses he, sw, cy, …)', async () => {
@@ -264,12 +297,28 @@ test("legacyLanguage: Whisper's two-letter code, else auto", () => {
   assert.equal(legacyLanguage('xx'), 'auto');
 });
 
-test('guessLanguage: German, English, or unsure', () => {
+test('guessLanguage: German, English, or unsure; /api/dictate answers it only for a person who speaks those', () => {
   assert.equal(guessLanguage('Kannst du das bitte morgen erledigen und mir Bescheid geben?'), 'de');
   assert.equal(guessLanguage('Ich will den Pull Request heute mergen, also deploy auf Staging.'), 'de');
   assert.equal(guessLanguage('Can you please ship the fix today and tell the team?'), 'en');
   assert.equal(guessLanguage('Okay, Dreamshift.'), null);
   assert.equal(guessLanguage('Merge Staging Deploy Sentry Slack Linear'), null);
+  // It knows no other language: French and Spanish have "on" and "a" too, and read as English to it. The desktop app
+  // asks for the answered language for the rest of the dictation, so a person who speaks them gets no answer.
+  const french = 'On a un problème avec la page de connexion';
+  const spanish = 'Voy a revisar el error y a subir el arreglo';
+  assert.equal(guessLanguage(french), 'en');
+  try {
+    setSpeechPrefs(null, { languages: ['fr'] });
+    assert.equal(heardLanguage(french), null);
+    setSpeechPrefs(null, { languages: ['es', 'en'] });
+    assert.equal(heardLanguage(spanish), null);
+    setSpeechPrefs(null, { languages: ['de', 'en'] });
+    assert.equal(heardLanguage('Can you please ship the fix today and tell the team?'), 'en');
+  } finally {
+    setSpeechPrefs(null, { languages: [] });
+  }
+  assert.equal(heardLanguage('Kannst du das bitte morgen erledigen und mir Bescheid geben?'), 'de');
 });
 
 test('needsCleanup: only text with something to fix goes to the model', () => {

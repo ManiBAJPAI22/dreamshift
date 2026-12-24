@@ -166,6 +166,24 @@ test('cards: the hints follow the person’s language, the agent’s words stay 
   assert.match(ch.cardDone({ id: 'd', at: 1, kind: 'done', summary: 'Booked.', links: [], nextSteps: [{ label: 'Tell Alice' }] } as never, true), /\*\*Next:\*\*\n1\. Tell Alice\n\n_Tap a step to go on\._/);
 });
 
+test('picks: "and" between the numbers in each of the app\'s languages', () => {
+  for (const t of ['1, 3', '1 and 3', '1 und 3', '1 y 3', '1 et 3', '1 Y 3.']) assert.deepEqual(ch.picks(t, 3), [1, 3], t);
+  assert.deepEqual(ch.picks('1, 2 y 3', 3), [1, 2, 3]);
+  // Anything else is a message, and so is a number no choice has.
+  for (const t of ['1 o 3', '1 y mañana', 'y 3', '1 et 4']) assert.equal(ch.picks(t, 3), null, t);
+  const ask = { id: 'a', at: 1, kind: 'ask', question: '¿Qué rutinas?', multi: true, options: [{ label: 'Resumen' }, { label: 'Correo' }, { label: 'Cierre' }] } as never;
+  assert.deepEqual(ch.routeReply([ask], '1 y 3').body, { text: 'Resumen\nCierre', askId: 'a' });
+});
+
+test('picks: full-width digits and commas, as a Japanese or Chinese keyboard types them', () => {
+  assert.deepEqual(ch.picks('２', 3), [2]);
+  for (const t of ['1，3', '１，３', '１ y ３']) assert.deepEqual(ch.picks(t, 3), [1, 3], t);
+  // Still a message: a number no choice has, and words.
+  for (const t of ['４', '２ please', 'ｏｋ']) assert.equal(ch.picks(t, 3), null, t);
+  const ask = { id: 'a', at: 1, kind: 'ask', question: 'どれにしますか？', options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] } as never;
+  assert.deepEqual(ch.routeReply([ask], '２').body, { text: 'B', askId: 'a' });
+});
+
 test('outgoingMd: a card goes out in the language it is given', () => {
   const ev = { id: 'm', at: 1, kind: 'ask', question: 'Welche?', options: [{ label: 'A' }, { label: 'B' }], links: [], commands: [], multi: true } as never;
   assert.match(ch.outgoingMd(ev, false, 'de')!.text, /Antworte mit einer oder mehreren Zahlen/);
@@ -248,6 +266,19 @@ test('POST /api/chat/send: a message the messenger refused is an error, not { ok
 test('toPlainText: code keeps its tags and its # lines', () => {
   assert.equal(ch.toPlainText('```bash\n# install deps\necho "<b>hi</b>"\n```'), '# install deps\necho "<b>hi</b>"\n');
   assert.equal(ch.toPlainText('Use `List<String>` and **bold** here'), 'Use List<String> and bold here');
+  assert.equal(ch.toPlainText('```c++\nint x = 1;\n```'), 'int x = 1;\n');
+  assert.equal(ch.toPlainText('```TypeScript\nconst _x_ = 1;\n```'), 'const _x_ = 1;\n');
+  assert.equal(ch.toPlainText('```\n_hello_\n```'), '_hello_\n');
+  assert.equal(ch.toPlainText('Run `_private_` and _italic_'), 'Run _private_ and italic');
+  assert.equal(ch.toPlainText('Use *one* and `*glob*`'), 'Use one and *glob*');
+  assert.equal(ch.toPlainText('Add *.log and *.tmp, wait 5 * 60 * 1000 ms'), 'Add *.log and *.tmp, wait 5 * 60 * 1000 ms');
+  assert.equal(ch.toPlainText('Keep _ a _ and _ b _ as text'), 'Keep _ a _ and _ b _ as text');
+});
+
+test('toChatText: ** with a space inside or between slashes stays, in a heading too; **word** is still bold', () => {
+  assert.equal(ch.toChatText('a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, **done**'), 'a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, *done*');
+  assert.equal(ch.toChatText('## a ** 2 + b ** 2 is **fast**'), '*a ** 2 + b ** 2 is fast*');
+  assert.equal(ch.toPlainText('a ** 2 + b ** 2 is **fast**'), 'a ** 2 + b ** 2 is fast');
 });
 
 test('toChatText: no mark rule runs inside an address, a link\'s or a bare one', () => {
@@ -255,6 +286,9 @@ test('toChatText: no mark rule runs inside an address, a link\'s or a bare one',
   assert.equal(ch.toChatText('Open https://example.com/pkg/__init__.py now'), 'Open https://example.com/pkg/__init__.py now');
   assert.equal(ch.toChatText('**https://example.com/a_b_c**.'), '*https://example.com/a_b_c*.');
   assert.equal(ch.toChatText('[https://example.com/__a__](https://example.com/__a__)'), 'https://example.com/__a__');
+  assert.equal(ch.toChatText('[https://example.com/Foo_(bar)](https://example.com/Foo_(bar))'), 'https://example.com/Foo_(bar)');
+  assert.equal(ch.toChatText('[Foo](https://example.com/Foo_(bar))'), 'Foo (https://example.com/Foo_(bar))');
+  assert.equal(ch.toChatText('![Mercury](https://upload.wikimedia.org/wiki/Mercury_(planet).png)'), 'https://upload.wikimedia.org/wiki/Mercury_(planet).png');
 });
 
 test('asideUrls: the address ends before the punctuation that ends a sentence', () => {
@@ -262,9 +296,37 @@ test('asideUrls: the address ends before the punctuation that ends a sentence', 
   assert.equal(set('see https://example.com/a.'), 'see [https://example.com/a].');
   assert.equal(set('(see https://example.com/a)'), '(see [https://example.com/a])');
   assert.equal(set('https://en.wikipedia.org/wiki/Foo_(bar)'), '[https://en.wikipedia.org/wiki/Foo_(bar)]');
+  assert.equal(set('HTTPS://example.com/pkg/__init__.py'), '[HTTPS://example.com/pkg/__init__.py]');
+  assert.equal(set('Https://example.com/pkg/__init__.py'), '[Https://example.com/pkg/__init__.py]');
   assert.equal(set('**https://example.com/x**, then'), '**[https://example.com/x]**, then');
-  assert.equal(set('&lt;https://example.com/x&gt;'), '&lt;[https://example.com/x]&gt;');
+  assert.equal(set('&lt;ada@example.com&gt;'), '[ada@example.com]');
+  assert.equal(set('https://example.com/x&gt; and'), '[https://example.com/x]&gt; and');
   assert.equal(set('just https:// alone'), 'just https:// alone');
+  // Chinese and Japanese text has no space after its punctuation: the address ends there, and the bold after it is bold.
+  assert.equal(set('请看 https://example.org/报告?日期=今天，明天确认。'), '请看 [https://example.org/报告?日期=今天]，明天确认。');
+  assert.equal(set('こちら（https://example.org/a）、よろしく'), 'こちら（[https://example.org/a]）、よろしく');
+  assert.equal(ch.toChatText('请看 https://example.org/report，**明天**确认。'), '请看 https://example.org/report，*明天*确认。');
+});
+
+test('toChatText and toPlainText: ***bold italic*** leaves no stray stars', () => {
+  assert.equal(ch.toChatText('***Important:*** back up first, **now**'), '*_Important:_* back up first, *now*');
+  assert.equal(ch.toChatText('## ***Summary***'), '*Summary*');
+  assert.equal(ch.toPlainText('***Important:*** back up first'), 'Important: back up first');
+  assert.equal(ch.toChatText('Run `a ***b*** c`'), 'Run `a ***b*** c`');
+  // The same with underscores; inside a word they stay as they were.
+  assert.equal(ch.toChatText('___Important:___ back up first, __now__'), '*_Important:_* back up first, *now*');
+  assert.equal(ch.toChatText('## ___Summary___'), '*Summary*');
+  assert.equal(ch.toPlainText('___Important:___ back up first'), 'Important: back up first');
+  // And bold in underscores around italic in stars, and italic in stars around bold in underscores.
+  assert.equal(ch.toChatText('Please read __*carefully*__ first, __now__'), 'Please read *_carefully_* first, *now*');
+  assert.equal(ch.toChatText('## __*Summary*__'), '*Summary*');
+  assert.equal(ch.toPlainText('__*Important:*__ back up first'), 'Important: back up first');
+  assert.equal(ch.toChatText('Please read *__carefully__* first, __now__'), 'Please read *_carefully_* first, *now*');
+  assert.equal(ch.toChatText('## *__Summary__*'), '*Summary*');
+  assert.equal(ch.toPlainText('*__Important:__* back up first'), 'Important: back up first');
+  // __bold__ follows the same rule: inside a word (a Django lookup, a BEM class) or with a space inside it stays text.
+  assert.equal(ch.toChatText('Filter on author__name__icontains, card__title__icon and a __ b __ c, __now__'), 'Filter on author__name__icontains, card__title__icon and a __ b __ c, *now*');
+  assert.equal(ch.toPlainText('## Use author__name__icontains'), 'Use author__name__icontains');
 });
 
 test('toChatText: an autolink keeps its address, a type in angle brackets stays, HTML tags go', () => {

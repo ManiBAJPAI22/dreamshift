@@ -35,6 +35,20 @@ test("commandOf keeps a prompted command's continuation lines and heredoc", () =
   assert.equal(commandOf("$ echo $DIR#frag <<EOF\nbody\nEOF\nok", "console"), "echo $DIR#frag <<EOF\nbody\nEOF");
 });
 
+test("commandOf keeps a prompted command's quoted string that spans lines", () => {
+  assert.equal(commandOf('$ git commit -m "Fix login\n\nThe token expired too early."\n[main 1a2b3c4] Fix login\n$ git push', "console"), 'git commit -m "Fix login\n\nThe token expired too early."\ngit push');
+  assert.equal(commandOf('$ echo "first \\\nsecond\nthird"\nout', "console"), 'echo "first \\\nsecond\nthird"');
+  assert.equal(commandOf("$ printf $'first \\\nsecond\nthird'\nout", "console"), "printf $'first \\\nsecond\nthird'");
+  // An escaped quote opens nothing; a quote that does not close before the next prompt takes no output along.
+  assert.equal(commandOf("$ echo it\\'s\nit's\n$ echo that's\nout", "console"), "echo it\\'s\necho that's");
+});
+
+test("commandOf keeps the line after a prompted command that ends in &&, || or |", () => {
+  assert.equal(commandOf("$ cd web &&\n  npm install\nadded 3 packages\n$ cat log |\n> grep x\nx", "console"), "cd web &&\n  npm install\ncat log |\ngrep x");
+  // A prompt on the next line is still dropped; an operator in quotes joins nothing.
+  assert.equal(commandOf("$ make ||\n$ echo 'a &&'\na &&", "console"), "make ||\necho 'a &&'");
+});
+
 test("shellTokens colors program, sudo, flags, strings, operators and comments", () => {
   const k = (l: string) => shellTokens(l).filter((t) => t.k).map((t) => `${t.k}:${t.t}`);
   assert.deepEqual(k("sudo xcode-select -s /Applications/Xcode.app"), ["sudo:sudo", "cmd:xcode-select", "flag:-s"]);
@@ -50,4 +64,19 @@ test("a backslash in single quotes is plain text, so the string ends at the next
   assert.deepEqual(k('echo "a \\" b" | cat'), ["cmd:echo", 'str:"a \\" b"', "op:|", "cmd:cat"]);
   // The comment after such a string is seen as one: its "\\" does not pull the output into the command Run starts.
   assert.equal(commandOf("$ tr '\\' / < paths.txt # ends in \\\na/b", "console"), "tr '\\' / < paths.txt # ends in \\");
+});
+
+test("heredoc delimiters are read from tokens, not quoted strings or shifts, and allow backslash-quoted words", () => {
+  // Single-quoted and double-quoted <<EOF must not start a heredoc or swallow following output and prompts.
+  assert.equal(commandOf("$ grep '<<EOF' script.sh\ncat <<EOF\nhello\n$ ls\nREADME.md", "console"), "grep '<<EOF' script.sh\nls");
+  assert.equal(commandOf('$ echo "use <<EOF for heredocs"\nuse <<EOF for heredocs\n$ pwd\n/home', "console"), 'echo "use <<EOF for heredocs"\npwd');
+  // A quoted <<EOF before a real heredoc must not hide the real delimiter.
+  assert.equal(commandOf("$ echo '<<EOF' && cat <<END\nbody\nEND\nok", "console"), "echo '<<EOF' && cat <<END\nbody\nEND");
+  // An arithmetic shift with variable names starts no heredoc.
+  assert.equal(commandOf("$ echo $((a<<b))\n8\n$ ls\nfile.txt", "console"), "echo $((a<<b))\nls");
+  // Backslash-quoted and <<- heredoc delimiters are recognized.
+  assert.equal(commandOf("$ cat <<\\EOF > a.txt\nhello\nEOF\nok", "console"), "cat <<\\EOF > a.txt\nhello\nEOF");
+  assert.equal(commandOf("$ cat <<-\\EOF\n\thello\n\tEOF\nok", "console"), "cat <<-\\EOF\n\thello\n\tEOF");
+  assert.equal(commandOf("$ cat <<-'EOF'\n\thello\n\tEOF\nok", "console"), "cat <<-'EOF'\n\thello\n\tEOF");
+  assert.equal(commandOf('$ cat <<- "EOF"\n\thello\n\tEOF\nok', "console"), 'cat <<- "EOF"\n\thello\n\tEOF');
 });

@@ -30,7 +30,10 @@ export const needsYou = (t: ViewTask) =>
  * 3. Hidden until later: Reminders.
  * 4. Needs the person: Needs input (also a workflow, also while its agent works on with a card open).
  * 5. A task with a schedule, idle between its runs: Workflows. Not with a reply to read: a run or an answer that ended
- *    with something for the person shows under Needs input until they send it back (Archive).
+ *    with something for the person shows under Needs input until they send it back (Archive). A Bot that is not ended
+ *    counts as one even without routines: it wakes by itself (a scan, a message), and Archive on it is Back to Bots
+ *    (server bots.ts backToBots), which leaves it idle here; botAway then keeps it in the Bots section only. An archived
+ *    Bot without routines is an ended one (rule 1).
  * 6. Else: Needs input (a reply to read).
  */
 export function viewOf(t: ViewTask, now = Date.now()): View {
@@ -39,7 +42,7 @@ export function viewOf(t: ViewTask, now = Date.now()): View {
   if (!t.asking && (t.busy || t.status === 'working')) return 'working';
   if (t.remindAt && t.remindAt > now) return 'reminders';
   if (needsYou(t)) return 'input';
-  if (workflow && !(t.status === 'input' && t.pending === 'reply')) return 'workflows';
+  if ((workflow || !!t.bot) && !(t.status === 'input' && t.pending === 'reply')) return 'workflows';
   return 'input';
 }
 

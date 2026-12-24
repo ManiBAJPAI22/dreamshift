@@ -31,6 +31,9 @@ const api = http.createServer((req, res) => {
     const body = Object.fromEntries(new URLSearchParams(raw)) as Record<string, string>;
     calls.push({ method, body });
     const send = (j: unknown) => res.end(JSON.stringify(j));
+    if (method === 'gone') return void res.writeHead(404).end();
+    if (method === 'upload-refused') return void res.writeHead(500).end();
+    if (method === 'files.getUploadURLExternal') return send({ ok: true, upload_url: `http://127.0.0.1:${port}/upload-refused`, file_id: 'F0UP' });
     if (method === 'apps.connections.open') return send(token === APP ? { ok: true, url: `ws://127.0.0.1:${port}/socket` } : { ok: false, error: 'invalid_auth' });
     if (token !== BOT) return send({ ok: false, error: 'invalid_auth' });
     if (method === 'auth.test') return send({ ok: true, user: 'taskdesk', user_id: 'UBOT00001', team: 'Test Team', team_id: 'T000TEST', bot_id: 'B0001' });
@@ -160,6 +163,44 @@ test('/dreamshift (the new name) and /taskdesk are both in the manifest and do t
   }
 });
 
+test('a file that does not load is said so, and the message still counts', async () => {
+  // Over the limit, refused, and a connection that breaks.
+  for (const f of [{ size: 150_000_000, url_private_download: 'http://127.0.0.1:1/big' }, { url_private_download: `http://127.0.0.1:${port}/gone` }, { url_private_download: 'http://127.0.0.1:1/broken' }]) {
+    calls.length = 0;
+    const event = { type: 'message', subtype: 'file_share', channel: 'D0001', channel_type: 'im', user: 'UADA00001', text: 'new', ts: `${Date.now() / 1000 + ++n}`, files: [{ id: 'F1', name: 'shot.png', ...f }] };
+    sock!.send(JSON.stringify({ type: 'events_api', envelope_id: `e${n}`, payload: { event } }));
+    const sent = (re: RegExp) => posted().some((c) => re.test(c.body.text));
+    await until('both replies sent', () => sent(/could not load a file/) && sent(/fresh chat/), 3000);
+  }
+});
+
+test('a file Slack refuses to take is not completed as sent, and the sender hears it', async () => {
+  const { say } = await import('./channels.ts');
+  const shot = path.join(dir, 'ui-walkthroughs', 'shot.png');
+  fs.mkdirSync(path.dirname(shot), { recursive: true });
+  fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex'));
+  calls.length = 0;
+  await assert.rejects(say(null, 'the screenshot', [shot], { strict: true, via: sl.slackChannel }), /Slack did not take shot\.png: HTTP 500/);
+  assert.ok(calls.some((c) => c.method === 'upload-refused'), 'the bytes were sent');
+  assert.ok(!calls.some((c) => c.method === 'files.completeUploadExternal'), 'a refused file is not completed');
+});
+
+test('a user taken off the list gets nothing more, even when they wrote last', async () => {
+  const { say } = await import('./channels.ts');
+  sl.setSlackAllow(null, ['UADA00001', 'UBEN00001']);
+  const dmFrom = (user: string, channel: string, text: string) => sock!.send(JSON.stringify({ type: 'events_api', envelope_id: `e${++n}`, payload: { event: { type: 'message', channel, channel_type: 'im', user, text, ts: `${Date.now() / 1000 + n}` } } }));
+  calls.length = 0;
+  dmFrom('UBEN00001', 'D0003', 'help');
+  await until('the second user got the help', () => posted().some((c) => c.body.channel === 'D0003'), 3000);
+  sl.setSlackAllow(null, ['UADA00001']);
+  calls.length = 0;
+  await say(null, 'Morning briefing', []);
+  assert.ok(!posted().some((c) => c.body.channel === 'D0003'), 'nothing goes to the removed user');
+  // The person writes again: the chat answers there.
+  dmFrom('UADA00001', 'D0001', 'help');
+  await until('the person got the help', () => posted().some((c) => c.body.channel === 'D0001'), 3000);
+});
+
 test('the allowlist takes member ids only', () => {
   assert.throws(() => sl.setSlackAllow(null, ['@ada']), /U012AB3CD/);
   assert.deepEqual(sl.setSlackAllow(null, ['uada00001', 'UADA00001']).allow, ['UADA00001']);
@@ -184,6 +225,9 @@ test('mrkdwn out, plain text in', () => {
   assert.equal(sl.toSlack('**bold**, *it*, ~~gone~~ & `a<b>` [site](https://example.com)'), '*bold*, _it_, ~gone~ &amp; `a&lt;b&gt;` <https://example.com|site>');
   assert.equal(sl.toSlack('```js\nif (a < b) {}\n```'), '```if (a &lt; b) {}```');
   assert.equal(sl.fromSlack('see <https://example.com|the site> &amp; <https://example.org> <@U012AB3CD|ada> &lt;3'), 'see the site (https://example.com) & https://example.org @ada <3');
+  assert.equal(sl.fromSlack('mail <mailto:alice@example.com> or <mailto:bob@example.com|Bob>'), 'mail alice@example.com or Bob');
+  assert.equal(sl.fromSlack('cc <!subteam^S01234|@backend> and <!subteam^S05678|frontend>'), 'cc @backend and @frontend');
+  assert.equal(sl.fromSlack('<!here|here> <!channel|channel> <!everyone|everyone> due <!date^1392734382^{date_short}|Feb 18th, 2014>'), '@here @channel @everyone due Feb 18th, 2014');
   assert.equal(sl.reactionName('👍'), '+1');
   assert.equal(sl.reactionName('🦄'), null);
 });
@@ -192,6 +236,9 @@ test('mrkdwn: a link whose address has brackets links the whole address', () => 
   assert.equal(sl.toSlack('[Foo](https://en.wikipedia.org/wiki/Foo_(bar))'), '<https://en.wikipedia.org/wiki/Foo_(bar)|Foo>');
   assert.equal(sl.toSlack('see [docs](https://example.com/a_(b)_c) (old)'), 'see <https://example.com/a_(b)_c|docs> (old)');
   assert.equal(sl.toSlack('([site](https://example.com))'), '(<https://example.com|site>)');
+  assert.equal(sl.toSlack('![Mercury](https://upload.wikimedia.org/wiki/Mercury_(planet).png)'), 'https://upload.wikimedia.org/wiki/Mercury_(planet).png');
+  assert.equal(sl.toSlack('[docs](HTTPS://example.com)'), '<HTTPS://example.com|docs>');
+  assert.equal(sl.toSlack('[docs](Https://example.com)'), '<Https://example.com|docs>');
 });
 
 test('mrkdwn: no mark rule runs inside an address, a link\'s or a bare one', () => {
@@ -200,8 +247,26 @@ test('mrkdwn: no mark rule runs inside an address, a link\'s or a bare one', () 
   assert.equal(sl.toSlack('**https://example.com/a_b_c**'), '*https://example.com/a_b_c*');
 });
 
+test('mrkdwn: a Markdown autolink (<https://…>, <ada@example.com>) is its address, not text in angle brackets', () => {
+  assert.equal(sl.toSlack('Docs: <https://example.com/setup?a=1&b=2>, mail <ada@example.com>, Promise<void> stays'), 'Docs: https://example.com/setup?a=1&amp;b=2, mail ada@example.com, Promise&lt;void&gt; stays');
+  assert.equal(sl.toSlack('<https://example.com/pkg/__init__.py>'), 'https://example.com/pkg/__init__.py');
+});
+
 test('mrkdwn: a star with a space next to it stays a star (a glob, a product); *word* is still italic', () => {
   assert.equal(sl.toSlack('Add *.log and *.tmp, wait 5 * 60 * 1000 ms, *done*'), 'Add *.log and *.tmp, wait 5 * 60 * 1000 ms, _done_');
+});
+
+test('mrkdwn: ***bold italic*** is both, no stray stars', () => {
+  assert.equal(sl.toSlack('***Important:*** back up first, **now**'), '*_Important:_* back up first, *now*');
+  assert.equal(sl.toSlack('## ***Summary***'), '*Summary*');
+  assert.equal(sl.toSlack('___Important:___ back up first, __now__'), '*_Important:_* back up first, *now*');
+  assert.equal(sl.toSlack('Please read __*carefully*__ first, __now__'), 'Please read *_carefully_* first, *now*');
+  assert.equal(sl.toSlack('Please read *__carefully__* first, __now__'), 'Please read *_carefully_* first, *now*');
+  assert.equal(sl.toSlack('Filter on author__name__icontains and a __ b __ c, __now__'), 'Filter on author__name__icontains and a __ b __ c, *now*');
+});
+
+test('mrkdwn: ** with a space inside or between slashes stays; **word** is still bold', () => {
+  assert.equal(sl.toSlack('a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, **done**'), 'a ** 2 + b ** 2, src/**/*.ts and test/**/*.ts, *done*');
 });
 
 test('mrkdwn: a command keeps its first word, on a card and in a one-line ``` span', async () => {
@@ -310,4 +375,36 @@ test('mrkdwn: bold inside a heading is not doubled', () => {
   assert.equal(sl.toSlack('## **Summary**'), '*Summary*');
   assert.equal(sl.toSlack('### Step 1: **Install** it'), '*Step 1: Install it*');
   assert.equal(sl.toSlack('## Plan'), '*Plan*');
+});
+
+test('mrkdwn: a message carrying one of the marks of the conversion keeps its own text', () => {
+  assert.equal(sl.toSlack('\u00000\u0000 and `secret`'), '0 and `secret`');
+  assert.equal(sl.toSlack('x\u00009\u0000y'), 'x9y');
+  assert.equal(sl.toSlack('a\u0001b'), 'ab');
+});
+
+test('a line that went silent is given up: the next connection opens though the old one never closes', async (t) => {
+  await sl.setTokens(null, BOT, APP);
+  await until('slack socket open', () => !!sock && sock.readyState === 1, 3000);
+  const dead = sock!;
+  t.after(() => dead.terminate());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // until() needs the real setTimeout: here only the event loop turns, at most 5 s.
+  const turn = async (ok: () => boolean) => {
+    for (const end = Date.now() + 5000; !ok() && Date.now() < end; ) await new Promise((r) => setImmediate(r));
+    assert.ok(ok());
+  };
+  // An event starts the 5 minutes on the mocked clock; its answer shows that it arrived.
+  const acked = new Promise<void>((r) => dead.once('message', () => r()));
+  dm('UZED00001', 'hello');
+  await acked;
+  // From now on nothing is read there, as on a line a VPN or a sleeping computer dropped: no close handshake.
+  dead.pause();
+  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(5000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sl.slackStatus(null).state, 'connecting', 'no longer says connected');
+  t.mock.timers.tick(2000);
+  await turn(() => sock !== dead && sl.slackStatus(null).state === 'connected');
+  sl.slackUnlink(null);
 });

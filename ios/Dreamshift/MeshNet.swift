@@ -98,8 +98,15 @@ enum MeshNet {
     /// one. `within`: wait at most so long (the start goes on for the next request); nil: until it is done.
     /// The join key goes in only until the node is registered (its keys are then in the state folder) and is deleted
     /// after the first start that worked.
-    static func ensure(_ server: MeshServer, within: TimeInterval? = nil) async throws -> Endpoint {
+    /// While the app is in front only the current server's node starts (`mayStart`): a request of another saved server
+    /// (a view or loop that still holds the server the app was on before) fails instead of ending the current node.
+    /// `takeOver`: a join with a new server's code, which is not the current one yet.
+    static func ensure(_ server: MeshServer, within: TimeInterval? = nil, takeOver: Bool = false) async throws -> Endpoint {
         if let e = lock.withLock({ runningFor == server ? running : nil }) { return e }
+        guard mayStart(server, current: currentServer(), inFront: isInFront, takeOver: takeOver) else {
+            ErrorLog.add("Dreamshift network: not started for \(server.controlHost), another server is open") // i18n-ignore: log line
+            throw APIError.mesh(tr("another server is open in the app"))
+        }
         let start: Task<Endpoint, Error> = lock.withLock {
             if let s = starting, startingFor == server { return s }
             let s = Task<Endpoint, Error>.detached { try await startNode(server) }
@@ -115,6 +122,15 @@ enum MeshNet {
             if let first = try await g.next(), let e = first { return e }
             throw APIError.mesh(tr("it is still starting"))
         }
+    }
+
+    /// Whether a node for `server` may start now (pure, tested; the same rule as Android's
+    /// `MeshNode.mayStart`). One node runs at a time, so a start for one server ends another's. While the app is in
+    /// front that must never be the current server's: two servers' requests would end each other's node every few
+    /// seconds and neither would ever connect. In the background (a notification's button of another server), with no
+    /// current server on the network, or for a join (`takeOver`) a start goes ahead.
+    static func mayStart(_ server: MeshServer, current: MeshServer?, inFront: Bool, takeOver: Bool) -> Bool {
+        takeOver || !inFront || current == nil || current == server
     }
 
     /// One start of the node (on the node's queue: start and stop never overlap).
@@ -149,7 +165,7 @@ enum MeshNet {
                 let json = MobileStart(server.control, key, dir.path, hostname, server.target, &err)
                 if let err {
                     if isRemovedError(err.localizedDescription) { return done(.failure(APIError.meshRemoved)) }
-                    return done(.failure(APIError.mesh(err.localizedDescription)))
+                    return done(.failure(APIError.mesh(joinProblem(err.localizedDescription))))
                 }
                 guard let e = endpoint(from: json) else { return done(.failure(APIError.mesh(tr("unexpected answer from the network")))) }
                 let stopNow = lock.withLock { () -> Bool in
@@ -268,6 +284,17 @@ enum MeshNet {
 
     static func isRemovedError(_ message: String) -> Bool {
         message.localizedCaseInsensitiveContains("device removed from the network")
+    }
+
+    /// Why a join failed, for "Cannot connect to the Dreamshift network: …": an invite link that expired or was used
+    /// already in plain words (the control server's "authkey expired" means nothing to a person), any other error as it is.
+    /// Android: `MeshNode.joinProblem`.
+    static func joinProblem(_ message: String) -> String {
+        let m = message.lowercased()
+        guard m.contains("authkey") else { return message }
+        if m.contains("expired") { return tr("the invite link has expired. Make a new one on a device that is already connected") }
+        if m.contains("already") && m.contains("used") { return tr("the invite link was used already. Make a new one on a device that is already connected") }
+        return message
     }
 
     static func notifyRemoved(serverId: String) {

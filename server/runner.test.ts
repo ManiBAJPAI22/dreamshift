@@ -102,7 +102,7 @@ if [ "$mode" = kit ] && [ "$2" = codex-usage ]; then
   shift
   HOME="$L/$user" CODEX_HOME="$L/$user/.codex" exec '${process.execPath}' '${path.resolve(import.meta.dirname, '../kit/bin/taskdesk')}' "$@"
 fi
-if [ "$mode" = codex ] && [ "$2" = app-server ] && [ -f "$L/$user/app-server.cjs" ]; then
+if [ "$mode" = codex ] && [[ " $* " == *" app-server "* ]] && [ -f "$L/$user/app-server.cjs" ]; then
   if [ -f "$L/expected-account" ] && [ "$account" != "$(cat "$L/expected-account")" ]; then exit 1; fi
   exec '${process.execPath}' "$L/$user/app-server.cjs"
 fi
@@ -144,7 +144,7 @@ if [ -e "$L/busy-$unit" ]; then
   exit 1
 fi
 # What the session was told (a test that needs it): the SDK's stream on stdin, until it closes or a second passes.
-[ -e "$L/read-stdin" ] && timeout 1 cat >> "$L/$unit.stdin"
+[ -e "$L/read-stdin" ] && '${process.execPath}' -e 'setTimeout(() => process.stdin.destroy(), 1000).unref(); process.stdin.pipe(process.stdout)' >> "$L/$unit.stdin"
 if [ -f "$L/$unit.fail-text" ]; then cat "$L/$unit.fail-text" >&2; else echo "no claude here" >&2; fi
 exit 1
 `,
@@ -167,6 +167,12 @@ const { unitForTask } = await import('./runas.ts');
 const settings = await import('./settings.ts');
 const places = await import('./places.ts');
 const { agentCtx, callApi, ownerName, dreamshiftTools } = await import('./tools.ts');
+const { getPerson: personOf, listPeople: everyone } = await import('./people.ts');
+/** A person's provider account starts private; the admin (sam) shares it with everyone, as in Models › Sharing. */
+const shareWithEveryone = (shares: typeof import('./providersharing.ts').providerShares, provider: string, source: string) => {
+  const grant = shares.list(provider, personOf('sam')!, everyone()).find((g) => g.source === source)!;
+  shares.change(provider, grant.id, personOf('sam')!, everyone(), { owner: 'company', sharedWith: ['*'] });
+};
 
 // Removed at exit: the store may still write its files after the last test. A turn's fake CLI can still be writing then
 // (seen on a Mac), and a temp folder left behind must not fail the file.
@@ -242,6 +248,21 @@ test('a unit still running from before (its name is taken) is stopped, so the ne
   assert.ok(stops().includes(unit), 'the busy unit was stopped');
   fs.rmSync(path.join(log, `busy-${unit}`));
   if (!before) fs.rmSync(path.join(log, 'stop'), { force: true }); // later tests count the stops from none
+});
+
+test('a question on a card whose session fails before it reads it waits "Queued" for the next turn, never lost', async () => {
+  const task = ownTask('sam');
+  const unit = unitForTask(task.id);
+  fs.writeFileSync(path.join(log, `busy-${unit}`), '');
+  try {
+    await send(task.id, 'Do we miss security reports?', 'wait', 'person', undefined, { person: 'sam', explain: '\n[Dreamshift: answer on the card]', cardQ: { card: 'c1', q: 'q1' } });
+    const ev = store.getEvents(task.id).find((e) => e.kind === 'user' && e.cardQ);
+    assert.ok(ev?.kind === 'user' && ev.queued, 'the question shows as queued');
+    const unread = store.getTask(task.id)!.unread ?? [];
+    assert.ok(unread.some((m) => m.evIds.includes(ev.id) && m.text.includes('Do we miss security reports?')), 'the next turn reads it first');
+  } finally {
+    fs.rmSync(path.join(log, `busy-${unit}`), { force: true });
+  }
 });
 
 test('a teammate replies: the event names them, the turn still runs as the owner', async () => {
@@ -618,6 +639,19 @@ test('recover: a Codex turn attached again records the owner\'s place', async (t
   t.after(() => fs.rmSync(providersFile, { force: true }));
   fs.mkdirSync(path.join(data, 'people', 'sam'), { recursive: true });
   fs.writeFileSync(path.join(data, 'people', 'sam', 'places.json'), JSON.stringify([{ id: 'lab', name: 'Lab', ssh: 'lab' }]));
+  // The place is down, without the network: a fake ssh that fails at once (as gateplace.test.ts). The real one looked
+  // `lab` up first, and a slow resolver (WSL) outlasted the wait below (#6252).
+  const bin = path.join(dir, 'bin-lab-down');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/bash
+while [ $# -gt 0 ] && [ "\${1#-}" != "$1" ]; do case $1 in -o) shift 2;; *) shift;; esac; done
+echo "$1" >> ${JSON.stringify(path.join(bin, 'ssh.log'))}
+echo "ssh: connect to host $1 port 22: Connection refused" >&2
+exit 255
+`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
   const task = store.createTask({ prompt: 'p', cwd: work, model: '', provider: 'codex-reattach', owner: 'sam', place: 'lab' });
   const unit = unitForTask(task.id);
   const events = [
@@ -633,6 +667,7 @@ test('recover: a Codex turn attached again records the owner\'s place', async (t
   await until('the reattached Codex turn ended', () => !store.getTask(task.id)?.busy, 10_000);
   assert.equal(store.getTask(task.id)?.sessionPlace, 'lab');
   assert.deepEqual(store.getEvents(task.id).filter(e => e.kind === 'error'), []);
+  assert.match(fs.readFileSync(path.join(bin, 'ssh.log'), 'utf8'), /^lab$/m, 'the place was asked through the fake ssh');
 });
 
 test('recover: Stop before the session is attached again ends the agent', async (t) => {
@@ -1017,6 +1052,7 @@ for (const scenario of ['primary', 'second', 'switch', 'restart', 'fresh', 'comp
   }
   if (shared) {
     providerShares.observe(id, 'kim');
+    shareWithEveryone(providerShares, id, 'kim');
     assert.equal(sharedSourceUser(provider, 'sam'), 'td-kim');
     t.after(() => providerShares.forget(id));
     fs.writeFileSync(path.join(log, 'expected-account'), 'shared-td-kim-codex-2');
@@ -1202,6 +1238,40 @@ for (const end of ['stopped', 'failed'] as const) test(`Codex counts the finishe
     ['sam', 'task', 'codex', 'gpt-small', 20, 0, 0, 2],
   ]);
   assert.ok(store.getEvents(task.id).every((e) => e.kind !== 'user' || !e.codexPosition), 'Rewind takes completed turns only');
+});
+
+test('Codex counts the model calls of every turn that ran on one app-server process', async (t) => {
+  const { loadRows } = await import('./usagelog.ts');
+  codexFallback(t);
+  process.env.TASKDESK_CODEX_TRANSPORT = 'appserver';
+  t.after(() => { process.env.TASKDESK_CODEX_TRANSPORT = 'sdk'; });
+  const started = Date.now(), threadId = randomUUID(), turnIds = [randomUUID(), randomUUID()];
+  const home = path.join(log, 'td-sam'), sessionDir = path.join(home, '.codex', 'sessions', '2026', '01', '01');
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const file = path.join(sessionDir, `rollout-2026-01-01T10-00-00-${threadId}.jsonl`);
+  fs.writeFileSync(file, turnIds.map((turn_id, i) =>
+    JSON.stringify({ timestamp: new Date().toISOString(), type: 'token_usage_record', payload: { thread_id: threadId, turn_id, response_id: randomUUID(), model: 'gpt-test', usage: { input_tokens: 100 + i, cached_input_tokens: 0, output_tokens: 10 } } }) + '\n').join(''));
+  const appServer = path.join(home, 'app-server.cjs');
+  fs.writeFileSync(appServer, `
+    const threadId = '${threadId}', turns = ${JSON.stringify(turnIds)}, say = (m) => console.log(JSON.stringify(m));
+    const end = () => say({method: 'turn/completed', params: {threadId, turn: {id: turns.shift(), status: 'completed'}}});
+    require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
+      const {id, method} = JSON.parse(line);
+      if (id == null) return;
+      if (method === 'turn/steer') { say({id, error: {code: -32600, message: 'no active turn'}}); return end(); }
+      say({id, result: {userAgent: 'taskdesk/0.177.1', thread: {id: threadId, path: '${file}'}, turn: {id: turns[0]},
+        data: method === 'hooks/list' ? [{hooks: [{key: '/<session-flags>/config.toml:pre_tool_use:0:0', trustStatus: 'trusted'}]}] : [{id: '${turnIds[1]}', status: 'completed'}]}});
+      if (method === 'thread/resume') say({method: 'thread/tokenUsage/updated', params: {threadId, tokenUsage: {last: {totalTokens: 10}, modelContextWindow: 100}}});
+      if (method === 'turn/start') { say({method: 'turn/started', params: {threadId, turn: {id: turns[0]}}}); if (turns.length === 1) end(); }
+    });
+  `);
+  t.after(() => fs.rmSync(appServer, { force: true }));
+  const task = store.createTask({ prompt: 'p', cwd: work, model: '', provider: 'codex-fb', owner: 'sam' });
+  const run = send(task.id, 'first', 'wait');
+  await until('the first turn started', () => store.getTask(task.id)?.sessionId === threadId);
+  await send(task.id, 'second', 'wait');
+  await run;
+  assert.deepEqual(loadRows(started).filter((r) => r.task === task.id).map((r) => r.i), [100, 101]);
 });
 
 test('Send now works on non-Claude engines: stops the running step and delivers the queued message at once', { timeout: 30_000 }, async () => {
@@ -1434,13 +1504,15 @@ test("a subagent refused at its own model's limit leaves the chat without a limi
 });
 
 test('a bare Claude Code crash is tried again twice, an error with a cause is not', async () => {
-  const { crashRetryDelay } = await import('./runner.ts');
+  const { crashRetryDelay, turnErrorText } = await import('./runner.ts');
   const d = (e: string | undefined, n: number) => crashRetryDelay(e, n, 2);
   assert.equal(d('Claude Code process exited with code 1', 1), 30);
   assert.equal(d('Claude Code process exited with code 1', 2), 60);
   assert.equal(d('Claude Code process exited with code 1', 3), null);
   assert.equal(d('Claude Code process terminated by signal SIGKILL', 1), 30);
   assert.equal(d('Claude Code process exited with code 1. stderr: [claude-code:unrecognized_model] {"model":"x"}', 1), null);
+  // Claude Code's notice for a Claude model newer than itself is no cause: the crash stays a bare one.
+  assert.equal(d(turnErrorText('Claude Code process exited with code 1', null, '[claude-code:unrecognized_model] {"model":"claude-opus-5-6","query_source":"sdk"}'), 1), 30);
   assert.equal(d('ENOSPC: no space left on device, write', 1), null);
   assert.equal(d(undefined, 1), null);
   // The stderr Dreamshift adds to its own spawned sessions (stderrtail.ts): a cause is not retried, a passing one is.
@@ -2244,6 +2316,7 @@ test('shared limit: admin Check again clears a colleague\x27s limit; non-admin g
   const { Readable } = await import('node:stream');
   codexFallback(t);
   providerShares.observe('codex-fb', 'kim', 'kim@example.com');
+  shareWithEveryone(providerShares, 'codex-fb', 'kim');
   const grant = providerShares.list('codex-fb', getPerson('sam')!, listPeople()).find((g) => g.source === 'kim')!;
   saveSettings({ providerAccountOrder: { 'codex-fb': [grant.id] } }, 'sam');
   invalidateProviderStatus('codex-fb');
@@ -2273,6 +2346,7 @@ test('shared limit: admin Check again clears a colleague\x27s limit; non-admin g
   assert.equal(ok.status, 200);
   assert.equal(providerLimitedUntil('kim', 'codex-fb'), null);
   providerShares.observe('codex-fb', 'sam', 'sam@example.com');
+  shareWithEveryone(providerShares, 'codex-fb', 'sam');
   const samGrant = providerShares.list('codex-fb', getPerson('kim')!, listPeople()).find((g) => g.source === 'sam')!;
   saveSettings({ providerAccountOrder: { 'codex-fb': [samGrant.id] } }, 'kim');
   invalidateProviderStatus('codex-fb');

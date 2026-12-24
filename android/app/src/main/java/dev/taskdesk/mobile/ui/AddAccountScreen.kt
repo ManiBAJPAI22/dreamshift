@@ -63,10 +63,11 @@ private val EMAIL = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]{2,}$""")
 /**
  * Settings › AI providers › Add: the add-provider wizard (web/ProviderWizard.tsx) for Claude, Codex, Antigravity,
  * OpenRouter, Ollama, LM Studio, Anthropic-compatible endpoints, and ACP agents.
+ * `initialKey`: a catalog entry's id (`entryId`) the welcome tour already picked; the wizard opens on its next step.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddAccountScreen(api: Api, shared: Boolean, adds: Boolean = shared, connectorsByDefault: Boolean = false, onChanged: () -> Unit, onBack: () -> Unit) {
+fun AddAccountScreen(api: Api, shared: Boolean, adds: Boolean = shared, connectorsByDefault: Boolean = false, initialKey: String? = null, onChanged: () -> Unit, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -126,6 +127,15 @@ fun AddAccountScreen(api: Api, shared: Boolean, adds: Boolean = shared, connecto
         }
     }
 
+    // The tour's pick: once the catalog is in, start on that entry (only once, so Back still reaches the list).
+    var picked by remember { mutableStateOf(false) }
+    LaunchedEffect(catalog) {
+        val c = catalog ?: return@LaunchedEffect
+        if (picked || initialKey == null || step != ProviderWizard.Step.PROVIDER || entry != null) return@LaunchedEffect
+        picked = true
+        c.entries.firstOrNull { it.entryId == initialKey }?.let { choose(it) }
+    }
+
     fun goForward() {
         val e = entry ?: return
         if (busy) return
@@ -168,7 +178,13 @@ fun AddAccountScreen(api: Api, shared: Boolean, adds: Boolean = shared, connecto
         if (step == ProviderWizard.Step.SIGNIN && c != null && prov?.ready != true && catalog?.canEdit == true) {
             busy = true
             scope.launch {
-                runCatching { api.removeProvider(c.id) }
+                val gone = runCatching { api.removeProvider(c.id) }
+                if (gone.isFailure) {
+                    // Still on the server: stay on this step with the error (as the web does).
+                    error = gone.exceptionOrNull()?.message
+                    busy = false
+                    return@launch
+                }
                 existing = existing.filter { it.id != c.id }
                 created = null
                 prov = null

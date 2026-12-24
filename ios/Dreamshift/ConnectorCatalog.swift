@@ -13,7 +13,6 @@ import WebKit
 struct CatalogAnswer: Decodable, Equatable {
     var total: Int
     var facets: CatalogFacets
-    var featured: [ConnectorEntry]
     var entries: [ConnectorEntry]
     /// The cursor of the next page; nil on the last one.
     var next: String?
@@ -22,10 +21,9 @@ struct CatalogAnswer: Decodable, Equatable {
     /// The kit could not list the built-in and team manifests.
     var warning: String?
 
-    init(total: Int, facets: CatalogFacets, featured: [ConnectorEntry], entries: [ConnectorEntry], next: String?, indexing: Bool, warning: String?) {
+    init(total: Int, facets: CatalogFacets, entries: [ConnectorEntry], next: String?, indexing: Bool, warning: String?) {
         self.total = total
         self.facets = facets
-        self.featured = featured
         self.entries = entries
         self.next = next
         self.indexing = indexing
@@ -36,14 +34,13 @@ struct CatalogAnswer: Decodable, Equatable {
         let c = try d.container(keyedBy: CodingKeys.self)
         total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
         facets = try c.decodeIfPresent(CatalogFacets.self, forKey: .facets) ?? CatalogFacets()
-        featured = try c.decodeIfPresent([ConnectorEntry].self, forKey: .featured) ?? []
         entries = try c.decodeIfPresent([ConnectorEntry].self, forKey: .entries) ?? []
         next = try c.decodeIfPresent(String.self, forKey: .next)
         indexing = try c.decodeIfPresent(Bool.self, forKey: .indexing) ?? false
         warning = try c.decodeIfPresent(String.self, forKey: .warning)
     }
 
-    private enum CodingKeys: String, CodingKey { case total, facets, featured, entries, next, indexing, warning }
+    private enum CodingKeys: String, CodingKey { case total, facets, entries, next, indexing, warning }
 }
 
 /// How many entries each filter value has (with the search and the two other filters applied).
@@ -122,14 +119,13 @@ struct ConnectorEntry: Decodable, Equatable, Identifiable {
     var tools: Int?
     /// The person's connectors of this entry, by name.
     var connected: [String]
-    var featured: Int?
     var registryName: String?
     var note: String?
     var runs: Runs?
 
     init(id: String, name: String, title: String, about: String = "", publisher: Publisher? = nil, icon: String? = nil, category: String = "other",
          source: String, stars: Int? = nil, auth: Auth = Auth(kind: "none"), vars: [Var] = [], accounts: Bool = false, tools: Int? = nil,
-         connected: [String] = [], featured: Int? = nil, registryName: String? = nil, note: String? = nil, runs: Runs? = nil) {
+         connected: [String] = [], registryName: String? = nil, note: String? = nil, runs: Runs? = nil) {
         self.id = id
         self.name = name
         self.title = title
@@ -144,7 +140,6 @@ struct ConnectorEntry: Decodable, Equatable, Identifiable {
         self.accounts = accounts
         self.tools = tools
         self.connected = connected
-        self.featured = featured
         self.registryName = registryName
         self.note = note
         self.runs = runs
@@ -167,14 +162,13 @@ struct ConnectorEntry: Decodable, Equatable, Identifiable {
         accounts = try c.decodeIfPresent(Bool.self, forKey: .accounts) ?? false
         tools = try c.decodeIfPresent(Int.self, forKey: .tools)
         connected = try c.decodeIfPresent([String].self, forKey: .connected) ?? []
-        featured = try c.decodeIfPresent(Int.self, forKey: .featured)
         registryName = try c.decodeIfPresent(String.self, forKey: .registryName)
         note = try c.decodeIfPresent(String.self, forKey: .note)
         runs = try? c.decodeIfPresent(Runs.self, forKey: .runs)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, title, about, publisher, icon, category, source, stars, auth, vars, accounts, tools, connected, featured, registryName, note, runs
+        case id, name, title, about, publisher, icon, category, source, stars, auth, vars, accounts, tools, connected, registryName, note, runs
     }
 
     /// The source it counts under (a key of `facets.source`).
@@ -200,11 +194,14 @@ struct ConnectMissing: Decodable, Equatable {
         var keys: [String]
         var vars: [String]
         var clientId: Bool?
+        /// The service is connected already as these names: another account needs a name of its own.
+        var account: [String]
 
-        init(keys: [String] = [], vars: [String] = [], clientId: Bool? = nil) {
+        init(keys: [String] = [], vars: [String] = [], clientId: Bool? = nil, account: [String] = []) {
             self.keys = keys
             self.vars = vars
             self.clientId = clientId
+            self.account = account
         }
 
         init(from d: Decoder) throws {
@@ -212,9 +209,10 @@ struct ConnectMissing: Decodable, Equatable {
             keys = try c.decodeIfPresent([String].self, forKey: .keys) ?? []
             vars = try c.decodeIfPresent([String].self, forKey: .vars) ?? []
             clientId = try c.decodeIfPresent(Bool.self, forKey: .clientId)
+            account = try c.decodeIfPresent([String].self, forKey: .account) ?? []
         }
 
-        private enum CodingKeys: String, CodingKey { case keys, vars, clientId }
+        private enum CodingKeys: String, CodingKey { case keys, vars, clientId, account }
     }
     struct Plan: Decodable, Equatable { var name: String?; var kind: String? }
     var error: String
@@ -389,10 +387,44 @@ enum CatalogRules {
         asksYou && !isSetUpHere(e) ? "approval" : "free"
     }
 
+    /// Another account of a service that is connected already, the same for every connector (`accounts`: every
+    /// connector with a sign-in, server/connectorcatalog.ts takesAccounts): the form asks for its short name and Connect
+    /// needs it. A first connector keeps the service's name and asks nothing more, Google and Microsoft too. Connect's
+    /// 400 names the accounts it has (`missing.account`) for an entry that did not know it (a pasted address). The same
+    /// rule as the web's (web/connectorBrowse.ts).
+    static func accountRequired(_ e: ConnectorEntry) -> Bool { e.accounts && e.isConnected }
+    /// The entry as the form should show it after Connect's 400: connected already as `missing.account`, so the form
+    /// asks for the name.
+    static func withAccounts(_ e: ConnectorEntry, _ missing: ConnectMissing.Names?) -> ConnectorEntry {
+        guard let names = missing?.account, !names.isEmpty else { return e }
+        var out = e
+        out.accounts = true
+        out.connected = names
+        return out
+    }
+    /// The account name as Connect takes it (the server does the same): lower case, other characters as dashes.
+    static func accountName(_ s: String) -> String {
+        let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out = ""
+        var dash = false
+        for ch in lower.unicodeScalars {
+            if ("a" ... "z").contains(ch) || ("0" ... "9").contains(ch) || ch == "-" {
+                if dash && !out.isEmpty { out.append("-") }
+                dash = false
+                out.unicodeScalars.append(ch)
+            } else {
+                dash = true
+            }
+        }
+        while out.hasPrefix("-") { out.removeFirst() }
+        while out.hasSuffix("-") { out.removeLast() }
+        return String(out.prefix(40))
+    }
+
     /// Connect can go at once from the row (no sheet): nothing to fill in, and set up by Dreamshift or the team. An
     /// entry of a registry or an address opens its sheet first, so its source and "No guarantee" are read before.
     static func oneTap(_ e: ConnectorEntry) -> Bool {
-        e.auth.keys.isEmpty && !e.vars.contains { $0.required == true && ($0.default ?? "").isEmpty } && !e.accounts
+        e.auth.keys.isEmpty && !e.vars.contains { $0.required == true && ($0.default ?? "").isEmpty } && !accountRequired(e)
             && e.auth.kind != "account" && e.auth.kind != "oauth-app" && isSetUpHere(e)
     }
 

@@ -180,6 +180,13 @@ const { send, stop, cancelQueued, sendNow, isRunning, runJobNow } = await import
 const { unitForTask } = await import('./runas.ts');
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 
+/** Writes a file the fakes read the text of (a `.fail`) whole, in one rename: writeFileSync creates it empty first, and
+ *  a fake that polls in between reads no text (a bare exit 1 in place of the error the test names). */
+function put(file: string, text: string) {
+  fs.writeFileSync(`${file}.tmp`, text);
+  fs.renameSync(`${file}.tmp`, file);
+}
+
 type Engine = 'claude' | 'codex';
 const ENGINES: Engine[] = ['claude', 'codex'];
 const SAM = { person: 'sam' };
@@ -439,7 +446,7 @@ describe('a message queued when the session fails', { concurrency: true }, () =>
     await send(id, 'and check the logs', 'continue', 'person', undefined, SAM);
     await until('the session holds it queued', () => fs.readFileSync(path.join(log, `${unit}.0.events`), 'utf8').includes('queued:and check the logs'));
     // When: the session fails (it is gone: the retry starts a new one with the conversation so far).
-    fs.writeFileSync(path.join(log, `${unit}.0.fail`), 'No conversation found with session ID: s-x');
+    put(path.join(log, `${unit}.0.fail`), 'No conversation found with session ID: s-x');
     await until('the message waits Queued', () => store.getTask(id)?.unread?.length === 1);
     const queued = userEv(id, 'and check the logs')?.queued;
     await until('the retry read a message', () => reads('claude', unit, 1).length > 0);
@@ -458,7 +465,7 @@ describe('a message queued when the session fails', { concurrency: true }, () =>
     void send(id, 'and check the logs', 'continue', 'person', undefined, SAM);
     await until('the message waits in the turn', () => userEv(id, 'and check the logs')?.queued === true);
     // When: Codex refuses its key (a sign-in failure: the chat moves on at once).
-    fs.writeFileSync(path.join(log, `${unit}.codex.0.fail`), 'Error: 403 Forbidden: this API key is not allowed');
+    put(path.join(log, `${unit}.codex.0.fail`), 'Error: 403 Forbidden: this API key is not allowed');
     await until('Claude read a message', () => reads('claude', unit, 0).length > 0);
     // Then
     const read = reads('claude', unit, 0)[0];
@@ -518,7 +525,7 @@ test('codex: the answer to an older card waits for the scheduled run at work, al
   await send(id, 'Archive, please', 'continue', 'person', card.id, SAM);
   assert.equal(userEv(id, 'Archive, please')?.queued, true, 'the run goes on');
   // The run fails for a moment (its stream drops), and Dreamshift starts it again (its own retry says this after 30 s).
-  fs.writeFileSync(path.join(log, `${unit}.codex.0.fail`), 'stream disconnected before completion');
+  put(path.join(log, `${unit}.codex.0.fail`), 'stream disconnected before completion');
   await until('the run failed', () => !isRunning(id));
   void send(id, 'Continue where you stopped.', 'continue', 'system');
   fs.writeFileSync(path.join(log, `${unit}.codex.1.release`), '');

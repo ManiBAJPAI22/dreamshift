@@ -81,7 +81,7 @@ export function updateLine(u: CareStatus["update"]): { text: string; warn: boole
 
 /** What the last nightly care run did, in one line. */
 export function nightlyLine(n: CareStatus["nightly"], now = Date.now()): string {
-  if (!n.available) return n.why ?? tr("Not on this install");
+  if (!n.available) return n.why ? tr(n.why) : tr("Not on this install");
   if (!n.on) return tr("Off");
   const when = (t: number) => {
     const h = Math.round((now - t) / 3600_000);

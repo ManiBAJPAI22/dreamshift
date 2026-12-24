@@ -696,7 +696,7 @@ export function DesignGallery({ onBack }: { onBack: () => void }) {
           {/* i18n-ignore */}
           <UpdatePanel feed={{ where: "server", phase: "failed", message: "pnpm install failed: ERR_PNPM_OUTDATED_LOCKFILE Cannot install with frozen-lockfile because pnpm-lock.yaml is not up to date" }} startedAt={Date.now()} onClose={() => {}} onRetry={() => {}} />
           <div className="dg-rail">
-            <SetupRail onOpenSection={() => false} onTerminal={() => {}} flash={() => {}} />
+            <SetupRail onOpenSection={() => false} onTerminal={() => {}} flash={() => {}} onHide={() => {}} />
           </div>
         </div>
       </Section>

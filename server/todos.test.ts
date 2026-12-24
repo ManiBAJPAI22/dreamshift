@@ -170,12 +170,13 @@ test('card to-dos: the todo action sets due, remind and group; the timer reminds
   const task = store.createTask({ prompt: 'x', cwd: dir, model: 'm', title: 'Card' });
   store.addEvent(task.id, { kind: 'done', summary: 'Done', links: [], todos: [{ text: 'Rechnung zahlen' }] } as never);
   const g = todos.listTodos(null).groups[0];
-  let r = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${task.id}/todo`, { index: 0, due: '2026-12-24', remind: [1440], group: g.name });
+  const due = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10); // ahead of the real clock, which the service's own timer follows
+  let r = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${task.id}/todo`, { index: 0, due, remind: [1440], group: g.name });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const open = store.getTask(task.id)!.openTodos!;
-  assert.deepEqual(open, [{ i: 0, text: 'Rechnung zahlen', due: '2026-12-24', remind: [1440], group: g.id }]);
+  assert.deepEqual(open, [{ i: 0, text: 'Rechnung zahlen', due, remind: [1440], group: g.id }]);
   const sent: string[] = [];
-  todos.checkTodoReminders((n) => sent.push(n.title), rules.dueAt('2026-12-24') - 1440 * 60_000 + 1000);
+  todos.checkTodoReminders((n) => sent.push(n.title), rules.dueAt(due) - 1440 * 60_000 + 1000);
   assert.deepEqual(sent, ['To-do due in 1 day']);
   r = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${task.id}/todo`, { index: 0, due: 'soon' });
   assert.equal(r.status, 400);
@@ -232,4 +233,9 @@ test('reminder titles have German for every step, also steps the editors do not 
   assert.equal(de(20160), 'To-do in 2 Wochen fällig');
   for (const s of rules.REMIND_STEPS) assert.ok(!/due/.test(de(s.min)), `${s.label}: ${de(s.min)}`);
   assert.equal(serverTextIn('en', todos.noteText('Pay rent', { key: 'k', at: 0, before: 2880 }).title), 'To-do due in 2 days');
+});
+
+test('cardTodoFields keeps a long card to-do text whole at 500 characters', () => {
+  const fields = todos.cardTodoFields(null, {}, { text: `${'x'.repeat(499)}\u{1F600}tail` });
+  assert.equal(fields.text, 'x'.repeat(499));
 });

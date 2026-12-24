@@ -39,7 +39,10 @@ export type SetupModel = {
   create?: CreateView | null;
 };
 /** Renting a server (electron/createflow.cjs view()): token = S3, plan = S4, creating/done = S5. */
-export type CreateTier = { id: string; label: string; note: string; available: boolean; price: string; size: string };
+/** `instead`: the size this one stands in for in the chosen location (not offered there; this one costs more), with
+ *  `place` the location's name and `sizeLabel` this size's own name (electron/cloudcreate.cjs tiersIn). Older desktop
+ *  apps send none of the three. */
+export type CreateTier = { id: string; label: string; note: string; available: boolean; price: string; size: string; sizeLabel?: string; instead?: string; place?: string };
 export type CreateView = {
   step: 'provider' | 'token' | 'plan' | 'creating' | 'done' | 'failed';
   providers?: { id: string; name: string; note: string; kind: string }[];

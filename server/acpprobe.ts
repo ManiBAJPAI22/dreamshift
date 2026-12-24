@@ -16,7 +16,7 @@ import { getPerson, isMultiplayer } from './people.ts';
 import { engineRelay, runAs, type RunAsChild } from './runas.ts';
 import { Acp, acpExited, rejectPermission, type AcpChild } from './antigravity.ts';
 import { acpFailure } from './turnfailure.ts';
-import { agentEnv, learn, readPlan, wrapperMode, type AcpAgentSpec, type AcpPlan, type AcpSession, type Learned } from './acpagents.ts';
+import { agentAuthEnv, agentEnv, keyAuth, learn, readPlan, wrapperMode, type AcpAgentSpec, type AcpPlan, type AcpSession, type Learned } from './acpagents.ts';
 import type { OptionDescriptor } from '../web/modeloptions.ts';
 import { acpAuthMethods, type AcpAuthMethod } from './loginmethods.ts';
 
@@ -79,7 +79,7 @@ export function acpSpawn(spec: AcpAgentSpec, person: string | null | undefined, 
   // `o.env`: the provider's own API key (KIRO_API_KEY, …; providers.ts agentKeyEnv).
   // `o.zone`: the person's TZ for an agent turn (runner.ts sessionZoneEnv, #2864).
   const basePath = binRuntimePath(bin, base.PATH ?? '');
-  const env = { ...base, ...(basePath ? { PATH: basePath } : {}), ...agentEnv(spec, basePath), ...(o.zone ?? {}), ...(o.env ?? {}) };
+  const env = { ...base, ...(basePath ? { PATH: basePath } : {}), ...agentEnv(spec, basePath), ...(o.zone ?? {}), ...agentAuthEnv(spec, o.env) };
   return spawn(bin, args, { cwd: o.cwd ?? os.homedir(), env, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
@@ -241,6 +241,8 @@ async function probeNow(spec: AcpAgentSpec, person: string | null | undefined, k
   try {
     const init = await acp.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     if (isFresh()) auths.set(`${spec.id}\0${person ?? ''}`, acpAuthMethods(init));
+    const auth = keyAuth(spec, env);
+    if (auth) await acp.request('authenticate', auth);
     const cwd = perPerson() && person ? homeOf(getPerson(person)?.linuxUser ?? '') : os.homedir();
     const s = await acp.request<AcpSession>('session/new', { cwd, mcpServers: [] });
     if (isFresh()) remember(spec, s, '', person, true);
@@ -277,6 +279,20 @@ export function openAgent(agent: string, person: string | null | undefined) {
 export function mayProbe(spec: AcpAgentSpec, person: string | null | undefined): boolean {
   if (!perPerson()) return true;
   return opened.has(`${spec.id}\0${person ?? ''}`) || [...probes.keys()].some((k) => probeKeyOf(k, spec.id, person)) || !!load(person)[spec.id];
+}
+/** "Check again" (a status call with `refresh`, #5803): the person's next status check probes again, also after a
+ *  sign-in outside the sign-in terminal. A person who had a probe keeps the right to one (`mayProbe`). */
+export function recheckProbe(agent: string, person: string | null | undefined) {
+  const had = [...probes.keys(), ...probing.keys()].some((k) => probeKeyOf(k, agent, person ?? null));
+  forgetProbe(agent, person ?? null);
+  if (had) opened.add(`${agent}\0${person ?? ''}`);
+}
+/** The person's newest probe of the agent, however old (no agent started): whether it worked; undefined when none ran
+ *  since the start or since a sign-in or turn cleared it (modelready.ts looksReady, #5787). */
+export function lastProbeOk(agent: string, person: string | null | undefined): boolean | undefined {
+  let newest: { at: number; r: ProbeResult } | undefined;
+  for (const [k, v] of probes) if (probeKeyOf(k, agent, person ?? null) && (!newest || v.at > newest.at)) newest = v;
+  return newest?.r.ok;
 }
 /** A sign-in or a finished turn: the next status check probes again (only for `person` when given). */
 export const forgetProbe = (agent: string, person?: string | null) => {

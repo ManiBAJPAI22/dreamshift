@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -113,6 +114,7 @@ import dev.taskdesk.mobile.TurnFold
 import dev.taskdesk.mobile.View
 import dev.taskdesk.mobile.ViewRule
 import dev.taskdesk.mobile.VoiceOutbox
+import dev.taskdesk.mobile.TextOutbox
 import dev.taskdesk.mobile.VoiceRules
 import dev.taskdesk.mobile.api.ChatEvent
 import dev.taskdesk.mobile.api.Model
@@ -199,6 +201,12 @@ class TaskActions(
 class ReplyActions(
     val send: (text: String, askId: String?, files: List<android.net.Uri>, voice: ByteArray?, failed: (String, List<android.net.Uri>) -> Unit) -> Unit,
     val dictate: (ByteArray, (String) -> Unit) -> Unit,
+    /** A "Not sent" text reply (TextOutbox): Retry sends it now; Edit takes it out and gives its text back. */
+    val retryKept: (String) -> Unit = {},
+    val editKept: (String) -> String? = { null },
+    /** A refused resend's text for this chat's reply box (Store.putBack); `taken` clears it. */
+    val putBack: String? = null,
+    val putBackTaken: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -266,6 +274,10 @@ fun ChatScreen(
     loadError: String? = null,
     /** Tapped "Try again" after a failed first load (#1417). */
     onRetryLoad: () -> Unit = {},
+    /** How many events are before the loaded page (ChatPage; 0: the whole chat is here). */
+    olderEvents: Int = 0,
+    /** The person scrolled up to the top of the loaded page or searches the chat: the whole chat loads (Store.loadWholeChat). */
+    onLoadEarlier: () -> Unit = {},
     /** The setup session's checklist (setup/SetupChecklist.kt): its top bar action, shown only in that task's chat. */
     setupAction: (@Composable () -> Unit)? = null,
     /** The open task's id, also before its row is loaded: the reply box's recording belongs to it (Recordings). */
@@ -340,6 +352,9 @@ fun ChatScreen(
     var changesDialogFiles by remember(taskId) { mutableStateOf<List<String>?>(null) }
     // One scroll state per chat, never kept from another task or an earlier visit: a chat always opens at its bottom.
     val list = remember(taskId) { LazyListState() }
+    // Only the chat's end is loaded (ChatPage): scrolled up to its top by the person (not the first layout, which scrolls
+    // down), or Find in chat, loads the part before it, like the iPhone's ChatModel.loadWhole.
+    val upAtTop by remember(list) { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex <= 1 && list.lastScrolledBackward } }
     // The draft and its quote are kept per task on this phone (Drafts.kt): leaving the task or the app keeps them.
     // A fork's draft lists the message's files (Store `branch`): they show as tiles.
     val opened = remember(taskId) { Attachments.restore(if (taskId != null) Drafts.get(ctx, taskId) else "") }
@@ -410,11 +425,25 @@ fun ChatScreen(
         quoteWho = q?.who; quoteText = q?.excerpt.orEmpty(); quoteId = id
         if (taskId != null) Drafts.setQuote(ctx, taskId, q?.let { Drafts.SavedQuote(it.who, it.excerpt, id) })
     }
+    // A message that did not go (a refusal, or Edit on a "Not sent" one) back into the reply box, in front of what is
+    // typed there now, with its quote when the box has none.
+    fun putBack(back: String) {
+        val (q, rest) = Quotes.split(back)
+        if (q != null && quoteWho == null) setQuote(q)
+        val b = if (q != null) rest.trim() else back
+        draft = Drafts.merge(b, draft)
+        if (taskId != null) Drafts.restore(ctx, taskId, b)
+    }
+    LaunchedEffect(reply.putBack) { reply.putBack?.let { putBack(it); reply.putBackTaken() } }
     var remindAt by remember { mutableStateOf(false) }
     var sendingNow by remember(taskId) { mutableStateOf(emptySet<String>()) }
     var voiceBusy by remember(taskId) { mutableStateOf(emptySet<String>()) }
     val outbox by VoiceOutbox.items.collectAsStateWithLifecycle()
     val unsent = if (taskId != null) outbox.filter { it.taskId == taskId && it.newTask == null && !it.sent } else emptyList()
+    val textOutbox by TextOutbox.items.collectAsStateWithLifecycle()
+    val keptTexts = if (taskId != null) textOutbox.filter { it.taskId == taskId } else emptyList()
+    // "Sends when you are back online" only for a message at most a day old: read the clock again each minute.
+    val outboxNow by produceState(System.currentTimeMillis(), keptTexts.isNotEmpty()) { while (keptTexts.isNotEmpty()) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(60_000) } }
     val scope = rememberCoroutineScope()
     val boxFocus = remember { FocusRequester() }
     var focusAsk by remember { mutableStateOf(0) }
@@ -514,6 +543,7 @@ fun ChatScreen(
         if (i >= 0) scope.launch { list.animateScrollToItem(i) }
     }
     var finding by remember(boxId) { mutableStateOf(false) }
+    LaunchedEffect(upAtTop, finding, olderEvents) { if (olderEvents > 0 && (upAtTop || finding)) onLoadEarlier() }
     var findQuery by remember(boxId) { mutableStateOf("") }
     var findIndex by remember(boxId) { mutableStateOf(-1) }
     val findMatches = remember(finding, findQuery, shown, toolRuns) {
@@ -574,7 +604,8 @@ fun ChatScreen(
             }
         }
     }
-    val newest = taskPages.firstOrNull()
+    // The agent's newest page only: a file the person opened from a path in the chat is no news (`byPerson`).
+    val newest = PreviewSeen.newest(taskPages)
     val newestAt = newest?.at
     var openedAt by remember(taskId) { mutableStateOf(if (taskId != null) PreviewSeen.seen(ctx, taskId) else null) }
     val previewSince = remember { PreviewSeen.since(ctx) }
@@ -595,6 +626,22 @@ fun ChatScreen(
     }
     val outerLinks = LocalUriHandler.current
     fun openLink(url: String) {
+        // A file path in the chat's inline code (Markdown's ChatPath link): POST /api/tasks/<id>/open-path, then the file
+        // shows in the local browser like a page the agent opened; when the server cannot find or show it, a toast says so.
+        dev.taskdesk.mobile.ChatPath.pathOf(url)?.let { path ->
+            val api = previewApi
+            val tid = taskId
+            if (api == null || tid == null || openPreview == null) {
+                android.widget.Toast.makeText(ctx, tr("File not found on this server"), android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            scope.launch {
+                val page = runCatching { api.openPath(tid, path) }.getOrNull()
+                if (page != null) showPreview(page)
+                else android.widget.Toast.makeText(ctx, tr("File not found on this server"), android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val r = PreviewTap.of(url, taskPages)
         if (r !is PreviewTap.Result.Open && dev.taskdesk.mobile.LinkOpening.openInApp(url)) return
         when (r) {
@@ -617,7 +664,7 @@ fun ChatScreen(
             { c, i -> dev.taskdesk.mobile.KeyHints.tapped(ctx, "option"); cards.pick(c, i) },
             cards.explain, cards.remindOption, cards.remindStep, cards.run, cards.next, cards.todo,
             { dev.taskdesk.mobile.KeyHints.tapped(ctx, "archive"); cards.archive() },
-            { url -> if (PreviewTap.of(url, taskPages) == PreviewTap.Result.Other) cards.openUrl(url) else chatLinks.openUri(url) },
+            { url -> if (PreviewTap.of(url, taskPages) == PreviewTap.Result.Other && dev.taskdesk.mobile.ChatPath.pathOf(url) == null) cards.openUrl(url) else chatLinks.openUri(url) },
             cards.openBrowser, cards.answer, cards.stackPick, cards.stackUndo, cards.stackAsk, cards.stackFlush, cards.stackClose, cards.tick, cards.openApproval,
             cards.stackToast,
             pickNote = { c, i, note -> dev.taskdesk.mobile.KeyHints.tapped(ctx, "option"); cards.pickNote(c, i, note) },
@@ -828,7 +875,7 @@ fun ChatScreen(
                     // An added image only goes into the attachments, never as "[image #n]" into the text.
                     onFiles = { next -> files = next },
                     onFolderRef = if (previewApi != null && !offline && task?.incognito != true) ({ folderRefFromAt = false; folderRef = true }) else null,
-                    onInsertRef = { n -> draft = Attachments.insertRef(draft, n) },
+                    onInsertRef = null,
                     onRemoveImage = { n -> draft = Attachments.dropRef(draft, n) },
                     modelTrigger = if (task != null && !archived && task.incognito != true && developer) ({
                         ModelTrigger(task, models, providers) { actions.loadModels(); picking = true }
@@ -864,11 +911,7 @@ fun ChatScreen(
                         setQuote(null)
                         reply.send(text, dock.ask?.id, sentFiles, null) { back, backFiles ->
                             files = backFiles + files.filter { it !in backFiles }
-                            val (q, rest) = Quotes.split(back)
-                            if (q != null && quoteWho == null) setQuote(q)
-                            val b = if (q != null) rest.trim() else back
-                            draft = Drafts.merge(b, draft)
-                            if (taskId != null) Drafts.restore(ctx, taskId, b)
+                            putBack(back)
                         }
                     },
                     onVoice = { wav ->
@@ -1047,8 +1090,11 @@ fun ChatScreen(
                             }
                         }
                     }
-                    items(unsent, key = { VoiceOutbox.PREFIX + it.id }) { o ->
-                        OutboxBubble(o, onRetry = { VoiceOutbox.retry(ctx, o.id) }, onDelete = { VoiceOutbox.discard(o.id) })
+                    // The phone's unsent messages, voice and text, in the order they were sent.
+                    val kept = (unsent.map { it.at to (it as Any) } + keptTexts.map { it.at to (it as Any) }).sortedBy { it.first }.map { it.second }
+                    items(kept, key = { if (it is VoiceOutbox.Item) VoiceOutbox.PREFIX + it.id else TextOutbox.PREFIX + (it as TextOutbox.Item).id }) { o ->
+                        if (o is VoiceOutbox.Item) OutboxBubble(o, onRetry = { VoiceOutbox.retry(ctx, o.id) }, onDelete = { VoiceOutbox.discard(o.id) })
+                        else if (o is TextOutbox.Item) TextOutboxBubble(o, outboxNow, onRetry = { reply.retryKept(o.id) }, onEdit = { reply.editKept(o.id)?.let { putBack(it) } })
                     }
                     approvals?.let { a -> item(key = "approvals") { a() } }
                     dockCard?.let { c ->
@@ -1472,7 +1518,7 @@ private fun ChatBottomBar(
     files: List<android.net.Uri>,
     onFiles: (List<android.net.Uri>) -> Unit,
     onFolderRef: (() -> Unit)?,
-    onInsertRef: (Int) -> Unit,
+    onInsertRef: ((Int) -> Unit)?,
     onRemoveImage: (Int) -> Unit,
     modelTrigger: (@Composable () -> Unit)?,
     boxFocus: FocusRequester,
@@ -1487,7 +1533,7 @@ private fun ChatBottomBar(
         if (error != null && !(loadState == dev.taskdesk.mobile.ChatLoad.State.FAILED && error == loadError)) {
             Text(error, color = p.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
         }
-        if (offline) Text(tr("Offline · view only"), color = p.inkFaint, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        if (offline) OfflineLine()
         if (unseen != null && openPreview != null) PreviewPending(unseen, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) { showPreview(unseen) }
         if (task != null && (task.busy || task.status == "working") && PlanRules.shows(steps)) StepStrip(steps!!, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         cardTarget?.let { t ->
@@ -1591,7 +1637,7 @@ private fun ChatEventItem(
             EventRow(
                 e = e,
                 author = if (e.kind == "user" && e.by == "person" && e.person != null && me != null && e.person != me) nameOf(e.person) else null,
-                onFork = if (editable && task != null && task.incognito != true && ChatHistory.message(e)) ({ onFork(e.id) }) else null,
+                onFork = if (editable && task != null && task.incognito != true && task.channel == null && ChatHistory.message(e)) ({ onFork(e.id) }) else null,
                 onRewind = if (editable && task != null && ChatHistory.checkpoint(task, e)) ({ onRewind(e) }) else null,
                 onQuote = { q -> onQuote(q, e.id) },
                 onReply = if (task != null && !archived && !offline && Quotes.quotable(e, picks)) ({ onReply(e) }) else null,

@@ -126,9 +126,7 @@ struct NewTaskView: View {
                         }
                     }
                     if !files.isEmpty {
-                        AttachmentChips(files: files) { n in
-                            prompt = ImageRefRules.insertRef(prompt, n)
-                        }
+                        AttachmentChips(files: files)
                     }
                 }
                 if !incognito {
@@ -561,6 +559,8 @@ struct SettingsView: View {
     @EnvironmentObject var store: Store
     @AppStorage(Store.autoNextKey) private var autoNext = false
     /// Settings › Chats. `-demoBehavior 1` opens it (screenshots).
+    /// Add server (the card on top while Dreamshift runs on one computer alone).
+    @State private var addingServer = false
     @State private var showBehavior = UserDefaults.standard.bool(forKey: "demoBehavior")
     /// `-demoTodos 1` (simulator shots): opens Settings › To-dos at once.
     @State private var showTodos = UserDefaults.standard.bool(forKey: "demoTodos")
@@ -602,8 +602,13 @@ struct SettingsView: View {
         // The same tree as the web's Settings (web/settings.cases.json, SettingsTree.swift): the profile on top, then
         // the groups Preferences, AI agents, Connections and Dreamshift with their sections in order.
         Form {
+            // Dreamshift on one computer alone (no server, no other saved server): the card on top that leads to Add server
+            // (the web's serverHint).
+            if !Host.isServer, !isDemo, store.servers.count < 2 {
+                Section { serverHint }
+            }
             Section {
-                NavigationLink { ProfileView() } label: { profileRow }
+                NavigationLink { Self.destination(SettingsTree.profileId) } label: { profileRow }
             }
             ForEach(SettingsTree.groups, id: \.self) { group in
                 let rows = SettingsTree.sections(in: group).filter { shows($0) }
@@ -615,6 +620,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(tr("Settings"))
+        .sheet(isPresented: $addingServer) {
+            NavigationStack { PairView(onClose: { addingServer = false }) }.environmentObject(store)
+        }
         .task { if Host.isServer, let api = store.api { mac = try? await api.mac() }; macLoaded = true }
         .task { if Host.isServer, !isDemo, let api = store.api { serverUpdate = try? await api.serverUpdate() }; updateLoaded = true }
         .task { if !isDemo, let api = store.api { track = try? await api.track() } }
@@ -666,21 +674,21 @@ struct SettingsView: View {
     @ViewBuilder private func row(_ e: SettingsTree.Entry) -> some View {
         switch e.id {
         case "behavior":
-            NavigationLink { BehaviorView() } label: { rowLabel(e, value: behaviorSummary) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e, value: behaviorSummary) }
         case "todos":
-            NavigationLink { TodoSettingsView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "notifications":
-            NavigationLink { NotificationsView() } label: { rowLabel(e, value: Push.shared.enabled ? nil : tr("Off")) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e, value: Push.shared.enabled ? nil : tr("Off")) }
         case "voice":
-            NavigationLink { VoiceView() } label: { rowLabel(e, value: store.me?.voice == false ? tr("Off") : nil) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e, value: store.me?.voice == false ? tr("Off") : nil) }
         case "app":
-            NavigationLink { AppView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "keybindings":
-            NavigationLink { KeybindingsView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "accounts":
-            NavigationLink { AIModelsView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "connectors":
-            NavigationLink { LoginsView() } label: {
+            NavigationLink { Self.destination(e.id) } label: {
                 HStack {
                     Label(tr(e.key), systemImage: e.icon)
                     Spacer()
@@ -688,10 +696,10 @@ struct SettingsView: View {
                 }
             }
         case "connector-github":
-            NavigationLink { GithubSettingsView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "passwords":
             // A key that needs you shows on this row: Keys is a page inside Passwords and keys.
-            NavigationLink { VaultView() } label: {
+            NavigationLink { Self.destination(e.id) } label: {
                 HStack {
                     Label(tr(e.key), systemImage: e.icon)
                     Spacer()
@@ -699,13 +707,13 @@ struct SettingsView: View {
                 }
             }
         case "mac":
-            NavigationLink { MacView() } label: { rowLabel(e, value: !macLoaded ? nil : mac?.online == true ? tr("Connected") : tr("Offline"), loading: !macLoaded) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e, value: !macLoaded ? nil : mac?.online == true ? tr("Connected") : tr("Offline"), loading: !macLoaded) }
         case "places":
-            NavigationLink { DevicesView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "usage":
-            NavigationLink { UsageReportView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "care":
-            NavigationLink { CareView() } label: {
+            NavigationLink { Self.destination(e.id) } label: {
                 HStack {
                     Label(tr(e.key), systemImage: e.icon)
                     Spacer()
@@ -720,9 +728,9 @@ struct SettingsView: View {
                 }
             }
         case "memory":
-            NavigationLink { MemoryView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "chats":
-            NavigationLink { ChatAppsView() } label: {
+            NavigationLink { Self.destination(e.id) } label: {
                 let apps = facts.map(ChatApp.list) ?? []
                 let linked = apps.filter { $0.state == tr("Linked") }.count
                 HStack {
@@ -739,13 +747,43 @@ struct SettingsView: View {
                 }
             }
         case "webhooks":
-            NavigationLink { WebhooksView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "browser":
-            NavigationLink { AgentBrowserView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         case "people":
-            NavigationLink { PeopleView() } label: { rowLabel(e) }
+            NavigationLink { Self.destination(e.id) } label: { rowLabel(e) }
         default:
             EmptyView()
+        }
+    }
+
+    /// The page of a Settings section by its id (SettingsTree; the profile and the pages inside a section with their own
+    /// spec too): what its row opens, and what an agent's Settings page for the chat opens over it (SettingsAsk.swift).
+    @ViewBuilder static func destination(_ id: String) -> some View {
+        switch id {
+        case SettingsTree.profileId: ProfileView()
+        case "behavior": BehaviorView()
+        case "todos": TodoSettingsView()
+        case "todo-import": TodoImportView()
+        case "notifications": NotificationsView()
+        case "voice": VoiceView()
+        case "app": AppView()
+        case "keybindings": KeybindingsView()
+        case "accounts": AIModelsView()
+        case "memory": MemoryView()
+        case "usage": UsageReportView()
+        case "connectors": LoginsView()
+        case "connector-github": GithubSettingsView()
+        case "passwords": VaultView()
+        case "secrets": SecretsView()
+        case "browser": AgentBrowserView()
+        case "chats": ChatAppsView()
+        case "webhooks": WebhooksView()
+        case "mac": MacView()
+        case "places": DevicesView()
+        case "care": CareView()
+        case "people": PeopleView()
+        default: EmptyView()
         }
     }
 
@@ -761,6 +799,19 @@ struct SettingsView: View {
             if loading { Skeleton(width: 64, height: 11) }
             else if let value { Text(value).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
         }
+    }
+
+    /// The recommendation to use a server: a badge, the sentence, why, and the button that opens Add server.
+    private var serverHint: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Badge(tr("Recommended"), tone: .now)
+            Text(tr("We highly recommend using Dreamshift with a server")).font(.body.weight(.semibold)).foregroundStyle(Palette.ink)
+            Text(tr("Your agents keep working when this computer sleeps or is off, and every device you own reaches them."))
+                .font(.subheadline).foregroundStyle(Palette.inkMuted)
+            Button(tr("Set up a server")) { addingServer = true }
+                .buttonStyle(InkButtonStyle())
+        }
+        .padding(.vertical, 4)
     }
 
     /// The profile on top: one row like the others (the web's), Profile settings with the person's picture or first
@@ -811,8 +862,8 @@ struct ProfileView: View {
                         .onSubmit { Task { await saveName() } }
                         .disabled(store.api == nil)
                 }
-                // The person's picture, on a shared server only (the web's Profile picture row).
-                if store.me?.multiplayer == true { ProfilePictureRow { error = $0 } }
+                // The person's picture, alone or on a shared server (the web's Profile picture row).
+                ProfilePictureRow { error = $0 }
                 if let me = store.me, me.multiplayer, let who = me.person ?? me.name {
                     LabeledContent(tr(P.signedInAs), value: me.admin == true ? tr("{name} · admin", ["name": who]) : who)
                 }

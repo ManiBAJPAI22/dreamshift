@@ -486,6 +486,120 @@ struct CapsuleLabel: View {
     }
 }
 
+/// The buttons at the foot of every card (question, done, stack, pages; docs/cards.md "Card buttons"): the system's
+/// own bordered capsule in the regular size, so they look and feel like any iOS app's (Dynamic Type, dark mode,
+/// press and hover come from the system). `primary` is the card's one main action (`.borderedProminent`, ink);
+/// every other one is `.bordered`. Medium weight keeps a card's foot light. `wide` lets the label fill its column
+/// (CardFootGrid).
+struct CardFootStyle: ViewModifier {
+    var primary = false
+    var small = false
+
+    func body(content: Content) -> some View {
+        Group {
+            if primary {
+                content.buttonStyle(.borderedProminent).foregroundStyle(Palette.onInk) // design-lint: allow the one shared card foot style, the system button on purpose (docs/cards.md "Card buttons")
+            } else {
+                content.buttonStyle(.bordered).foregroundStyle(Palette.ink)
+            }
+        }
+        .tint(Palette.ink)
+        .buttonBorderShape(.capsule)
+        .controlSize(small ? .small : .regular)
+        .font(small ? .footnote.weight(.medium) : .subheadline.weight(.medium))
+    }
+}
+
+extension View {
+    /// A card foot button (CardFootStyle).
+    func cardFoot(primary: Bool = false, small: Bool = false) -> some View { modifier(CardFootStyle(primary: primary, small: small)) }
+}
+
+/// A card foot button's label: an optional SF Symbol and the text, filling its column so buttons in a row are the
+/// same width.
+struct CardFootLabel: View {
+    let text: String
+    var icon: String? = nil
+
+    init(_ text: String, icon: String? = nil) {
+        self.text = text
+        self.icon = icon
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let icon { Image(systemName: icon).imageScale(.small) }
+            Text(text).lineLimit(2).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// The foot of a card: its buttons in a calm grid under a line. Two side by side (Start · Archive, Question or
+/// instructions · Skip); a third goes below them across the whole width. A pair that does not fit side by side (a
+/// long label, large text) takes a row each.
+struct CardFootGrid<Content: View>: View {
+    /// The line above the buttons (off where the card draws its own, the decision stack).
+    var line = true
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        CardFootLayout { content() }
+            .frame(maxWidth: .infinity)
+            .padding(.top, line ? 10 : 0)
+            .overlay(alignment: .top) { if line { CardRowLine() } }
+    }
+}
+
+/// CardFootGrid's layout: the buttons two by two; a pair shares a row when both fit side by side (the same width when
+/// each fits in half, else each its own width and the rest shared), else each gets its own row; a lone last button
+/// spans the row.
+struct CardFootLayout: Layout {
+    var spacing: CGFloat = 8
+
+    private func frames(_ width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        var rows: [[(Int, CGFloat, CGFloat)]] = []  // (index, x, width)
+        var i = 0
+        while i < subviews.count {
+            if i + 1 < subviews.count, width.isFinite, ideal[i] + ideal[i + 1] + spacing <= width {
+                let half = (width - spacing) / 2
+                let w0: CGFloat
+                if max(ideal[i], ideal[i + 1]) <= half {
+                    w0 = half
+                } else {
+                    w0 = ideal[i] + (width - spacing - ideal[i] - ideal[i + 1]) / 2
+                }
+                rows.append([(i, 0, w0), (i + 1, w0 + spacing, width - spacing - w0)])
+                i += 2
+            } else {
+                rows.append([(i, 0, width)])
+                i += 1
+            }
+        }
+        var out = [CGRect](repeating: .zero, count: subviews.count)
+        var y: CGFloat = 0
+        for row in rows {
+            let h = row.map { subviews[$0.0].sizeThatFits(ProposedViewSize(width: $0.2, height: nil)).height }.max() ?? 0
+            for (idx, x, w) in row { out[idx] = CGRect(x: x, y: y, width: w, height: h) }
+            y += h + spacing
+        }
+        return out
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        let f = frames(width, subviews)
+        return CGSize(width: width, height: f.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, f) in zip(subviews, frames(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY), proposal: ProposedViewSize(width: f.width, height: f.height))
+        }
+    }
+}
+
 /// Two or more actions side by side inside a row or a card (Delete · Send, Cancel · Remove, Open · Copy link · Stop):
 /// each one its own capsule. The app's tint is ink, so a plain (`.borderless`) text button looks exactly like a label,
 /// and two of them next to each other read as one line of text. Settings rows with more than one action use a Menu

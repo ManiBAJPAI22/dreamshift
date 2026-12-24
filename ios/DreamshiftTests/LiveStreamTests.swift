@@ -46,6 +46,29 @@ final class LiveStreamTests: XCTestCase {
         XCTAssertEqual(feed("event: replaced\ndata: {}\n\n").map(\.event), ["replaced"])
     }
 
+    func testRestartEventSaysWhetherAnUpdateInstalls() {
+        let got = feed("event: restart\ndata: {\"update\":true}\n\nevent: restart\ndata: {\"update\":false}\n\n")
+        XCTAssertEqual(got.compactMap(StreamEvent.parse), [.restart(update: true), .restart(update: false)])
+    }
+
+    /// The same rule as the web (web/restartnotice.test.ts): calm only for an outage that starts with the notice, for
+    /// three minutes at most; no notice, the plain offline note.
+    func testRestartNoticeCalmsAnOutageThatStartsWithIt() {
+        let at = Date(timeIntervalSince1970: 1_000_000)
+        let update = RestartNotice.Notice(at: at, update: true)
+        let restart = RestartNotice.Notice(at: at, update: false)
+        XCTAssertEqual(RestartNotice.calm(notice: update, since: at.addingTimeInterval(12), now: at.addingTimeInterval(30)), .update)
+        XCTAssertEqual(RestartNotice.calm(notice: restart, since: at.addingTimeInterval(12), now: at.addingTimeInterval(30)), .restart)
+        // Not known yet when it began: it begins now.
+        XCTAssertEqual(RestartNotice.calm(notice: update, since: nil, now: at.addingTimeInterval(20)), .update)
+        // Down longer than three minutes: the plain note says what really is.
+        XCTAssertNil(RestartNotice.calm(notice: update, since: at.addingTimeInterval(12), now: at.addingTimeInterval(12 + 180)))
+        // An outage long after the notice, or one from before it, is not this restart.
+        XCTAssertNil(RestartNotice.calm(notice: update, since: at.addingTimeInterval(121), now: at.addingTimeInterval(130)))
+        XCTAssertNil(RestartNotice.calm(notice: update, since: at.addingTimeInterval(-5), now: at.addingTimeInterval(10)))
+        XCTAssertNil(RestartNotice.calm(notice: nil, since: at, now: at.addingTimeInterval(5)))
+    }
+
     func testBackoffEndsAtTenSeconds() {
         XCTAssertEqual(LiveStream.backoff, [1, 2, 5, 10])
     }
@@ -54,7 +77,7 @@ final class LiveStreamTests: XCTestCase {
     func testEventsAreReadBeforeTheyReachTheMainActor() {
         let got = feed("event: hello\ndata: {\"hb\":20000}\n\nevent: task\ndata: {\"id\":\"t1\"}\n\nevent: delta\ndata: {\"id\":\"t1\",\"at\":0,\"text\":\"Hi\"}\n\nevent: delta-end\ndata: {\"id\":\"t1\"}\n\nevent: replaced\ndata: {}\n\nevent: tasks\ndata: {}\n\nevent: future\ndata: {}\n\n")
         XCTAssertEqual(got.compactMap(StreamEvent.parse), [
-            .hello(heartbeat: 20), .task("t1"), .delta(id: "t1", at: 0, text: "Hi"), .deltaEnd("t1"), .replaced, .tasks,
+            .hello(heartbeat: 20), .task("t1"), .delta(id: "t1", at: 0, text: "Hi"), .deltaEnd("t1"), .replaced, .tasks(nil),
         ], "an unknown kind and unreadable data give nothing")
         XCTAssertNil(StreamEvent.parse(SSEParser.Event(event: "task", data: "nope")))
     }
@@ -96,5 +119,24 @@ final class LiveStreamTests: XCTestCase {
         _ = q.add("t", at: 0, text: "abc")
         XCTAssertEqual(q.add("t", at: 9, text: "x"), [DeltaQueue.Piece(id: "t", at: 0, text: "abc", units: 3)])
         XCTAssertEqual(q.take(), [DeltaQueue.Piece(id: "t", at: 9, text: "x", units: 1)])
+    }
+
+    // `tasks` with the change inline (`?list=`, server/mobilestream.ts): read off the main actor, taken only onto the
+    // list it starts from.
+    func testTasksCarryTheChangeInline() throws {
+        let data = #"{"etag":"W/\"b\"","from":"W/\"a\"","changed":[{"id":"t1","title":"T","cwd":"/tmp","status":"input","busy":false,"pending":null,"updatedAt":2}],"gone":["t2"]}"#
+        let change = try XCTUnwrap(ListChange.parse(data))
+        XCTAssertEqual(change.etag, #"W/"b""#)
+        XCTAssertEqual(change.changed.map(\.id), ["t1"])
+        XCTAssertEqual(change.gone, ["t2"])
+        XCTAssertEqual(StreamEvent.parse(SSEParser.Event(event: "tasks", data: data)), .tasks(change))
+        XCTAssertEqual(StreamEvent.parse(SSEParser.Event(event: "tasks", data: "{}")), .tasks(nil), "the plain signal")
+        XCTAssertEqual(StreamEvent.parse(SSEParser.Event(event: "tasks", data: #"{"etag":1}"#)), .tasks(nil), "unreadable: the list loads")
+        XCTAssertTrue(Store.takesChange(change, etag: #"W/"a""#, loading: false))
+        XCTAssertTrue(Store.takesChange(change, etag: #""a""#, loading: false), "weak and strong forms of one tag")
+        XCTAssertFalse(Store.takesChange(change, etag: #"W/"c""#, loading: false), "another list: it loads")
+        XCTAssertFalse(Store.takesChange(change, etag: #"W/"a""#, loading: true), "a load on its way")
+        XCTAssertEqual(LiveStream.path(watching: nil, list: nil), "/api/stream")
+        XCTAssertEqual(LiveStream.path(watching: "t-1", list: #"W/"a""#), "/api/stream?task=t%2D1&list=W%2F%22a%22")
     }
 }

@@ -134,6 +134,17 @@ test("searchThreads: -in:later preserves the selected view in either order", () 
   }
 });
 
+test("searchThreads: -in:inbox and -in:done leave out only that view, Later stays", () => {
+  const rows = [th("active"), th("done", { state: "done" }), th("later", { snoozeUntil: now + 60_000 })];
+  for (const [q, expected] of [
+    ["-in:inbox", ["done", "later"]],
+    ["-in:done", ["active", "later"]],
+    ["-in:inbox -in:done", ["later"]],
+  ] as const) {
+    assert.deepEqual(searchThreads(rows, q, now).map((t) => t.id).sort(), expected, q);
+  }
+});
+
 test("searchThreads: every view, newest first", () => {
   const list = [th("old", { lastAt: now - 5000 }), th("done", { state: "done", lastAt: now - 100 }), th("later", { snoozeUntil: now + 1, lastAt: now - 50 }), th("other", { subject: "Lunch", messages: [] , people: ["Bob"] })];
   assert.deepEqual(searchThreads(list, "price", now).map((t) => t.id), ["later", "done", "old"]);
@@ -158,6 +169,9 @@ test("highlight and snippetOf: the found words marked, accents too", () => {
 test("snippetOf: the found word shows in the snippet after a long URL", () => {
   const t = th("a", { messages: [{ id: "1", from: "J", at: 1, text: `Hi, see https://links.example.com/track?u=${"8f3a".repeat(50)} and the invoice is attached` }] });
   assert.match(snippetOf(t, ["invoice"])!, /invoice/);
+  // When the match is attached to a long unbroken token after an earlier space, start at the match itself.
+  const t2 = th("b", { messages: [{ id: "2", from: "J", at: 2, text: `see https://example.com/${"a".repeat(20)} ${"b".repeat(160)}invoice` }] });
+  assert.match(snippetOf(t2, ["invoice"], 160)!, /invoice/);
 });
 
 test("gmailQuery and slackQuery: what the channels' own search gets", () => {

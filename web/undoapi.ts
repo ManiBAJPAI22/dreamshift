@@ -6,7 +6,7 @@
 // entry here. Tested in undoapi.test.ts.
 // The texts are thunks (`() => t("…")`): translated at the click in the person's language, never at import time.
 
-import { recordCant, record, history, type UndoStep } from "./undo.ts";
+import { recordCant, record, history, pendingWhile, type UndoStep } from "./undo.ts";
 import { t } from "./i18n.ts";
 
 type Fn = (...a: never[]) => Promise<unknown>;
@@ -108,9 +108,11 @@ export const UNDO_TABLE: Record<string, Entry> = {
   githubStarNow: { what: () => t("Starred Dreamshift on GitHub"), why: () => t("Unstar it on GitHub.") },
   githubStarDismiss: { what: () => t("Closed the GitHub star prompt"), why: () => t("It is not shown again.") },
   meshSwitchSeen: { what: () => t("Closed the Dreamshift network notice"), why: () => t("It is not shown again.") },
+  sharedChatsSeen: { what: () => t("Closed the shared chats notice"), why: () => t("It is not shown again.") },
   // Places and providers
   addPlace: {
     what: () => t("Added a place"),
+    skip: (a) => Boolean((a[0] as { id?: string } | null)?.id), // With an id it updates a place; Environments.tsx records that step.
     inverse: (api, _a, p) => {
       const id = (p as { id?: string } | null)?.id;
       return id ? () => api.removePlace(...([id] as never[])) : null;
@@ -209,6 +211,19 @@ export const UNDO_TABLE: Record<string, Entry> = {
   saveConnectors: { what: () => t("Changed the connectors"), why: () => t("Change them again in ⇧M.") },
   kitAdd: { what: () => t("Added a connector"), why: () => t("Remove it in Connectors.") },
   kitRemove: { what: () => t("Removed a connector"), why: () => t("Add it again in Connectors.") },
+  kitRename: {
+    what: () => t("Renamed a connector"),
+    // Back to the old account name: the service is the new name minus its account, the old account what the old name had after it.
+    inverse: (api, a, r) => {
+      const to = (r as { name?: string } | undefined)?.name;
+      const from = String(a[0] ?? "");
+      const account = String(a[1] ?? "");
+      if (!to) return null;
+      const service = account && to.endsWith(`-${account}`) ? to.slice(0, -(account.length + 1)) : to;
+      const back = from.startsWith(`${service}-`) ? from.slice(service.length + 1) : "";
+      return () => api.kitRename(...([to, back] as never[]));
+    },
+  },
   kitLogin: { what: () => t("Signed in a connector"), why: SECRET },
   install: { what: () => t("Installed what Dreamshift needs"), why: () => t("Installed programs stay on this computer: agents need them.") },
   setKey: { what: () => t("Saved a key"), why: SECRET },
@@ -326,6 +341,9 @@ export const NO_STEP = [
   "meshJoinDrop",
   // A widget page's preview address: only adds the page to the task's page list in the local browser, like opening it.
   "widgetLocalBrowser",
+  // A file path clicked in the chat (server/openpath.ts): only opens the file in the local browser and adds it to the
+  // chat's page list, like opening a page.
+  "openPath",
   // The profile picture (Settings › Updates and system): the row itself is the way back (Use initials, Upload…).
   "setProfilePicture",
   // A dev server (web/devservers.ts): starting it again is its own undo; nothing of the person's data changes.
@@ -369,7 +387,7 @@ export function withUndo<T extends Record<string, unknown>>(raw: T, table: Recor
             return inv();
           })
         : recordCant(what, why);
-      return (fn as (...a: unknown[]) => Promise<unknown>)(...args).then(
+      const run = (fn as (...a: unknown[]) => Promise<unknown>)(...args).then(
         (r) => {
           done = true;
           if (e.inverse) inv = e.inverse(raw as unknown as Record<string, Fn>, args, r);
@@ -380,6 +398,8 @@ export function withUndo<T extends Record<string, unknown>>(raw: T, table: Recor
           throw err;
         },
       );
+      // A Z before the answer must not take the step off for good (#2366): it stays for the Z after it.
+      return e.inverse ? pendingWhile(step, run) : run;
     };
   }
   return out as T;

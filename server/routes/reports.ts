@@ -17,6 +17,7 @@ import { closeAsk, openAsks } from '../runner.ts';
 import { waitsForComputer } from '../macchannel.ts';
 import { activity, byOf, refOf } from '../activity.ts';
 import { getSettings, saveSettings, userName } from '../settings.ts';
+import { clip } from '../../web/imagerefs.ts';
 import { githubReportOf, startGithubReport } from './tasks.ts';
 import { githubLogin } from '../github.ts';
 import { getPerson } from '../people.ts';
@@ -65,10 +66,10 @@ export function register(router: Router) {
       const taskId = raw === 'self' ? (ctx.actor.kind === 'agent' ? ctx.actor.taskId : ctx.via ?? '') : raw;
       const task = getTask(taskId);
       if (!task || !can(ctx, task, 'reply')) return json(res, 404, { error: 'No such chat.' });
+      // Only the task's own agent (or the person): another task's agent must not put a report card into this chat.
+      if (byOf(ctx, task.id).foreign) return json(res, 403, { ok: false, error: 'Only the agent of this chat puts its card up.' });
       // An agent's issue text (bug or idea) for the person to approve: a card with the text and Send (offerDraft).
       if (typeof body.text === 'string' && body.text.trim()) {
-        // Only the task's own agent (or the person): another task's agent would replace this task's open card.
-        if (byOf(ctx, task.id).foreign) return json(res, 403, { ok: false, error: 'Only the agent of this chat puts its card up.' });
         const r = offerDraft(task.id, body.kind === 'idea' ? 'idea' : 'bug', String(body.title ?? ''), body.text);
         if (!r.ok) return json(res, 400, { ok: false, error: `Not shown: ${r.why}.` });
         // One open card at a time: it replaces the agent's earlier open card (not one whose command waits for a computer).
@@ -76,7 +77,7 @@ export function register(router: Router) {
         updateTask(task.id, { status: 'input', pending: 'ask' });
         return json(res, 200, { ok: true, report: r.id, text: `Shown to ${userName(task.owner ?? null) || 'the person'} on a card with the exact text and the buttons Report it (via GitHub) and Report it (via Email). End your turn now. Their click is the approval: via GitHub Dreamshift starts a chat that posts it, via Email it goes to support@dreamshift.dev; either way you are told. A message from them means they want a change (put the new text up the same way).` });
       }
-      const summary = String(body.summary ?? '').trim().slice(0, 500);
+      const summary = clip(String(body.summary ?? '').trim(), 500);
       if (!summary) return json(res, 400, { error: 'summary: one sentence about what went wrong' });
       const r = offerReport(task.id, 'orchestrator', summary);
       return json(res, 200, r.ok ? { ok: true, text: 'Shown to the person on a card. Go on with your work; do not ask again.' } : { ok: false, text: `Not shown: ${r.why}.` });
@@ -128,7 +129,9 @@ export function register(router: Router) {
       if ('error' in input) return json(res, input.status, { error: input.error });
       if (!input.text?.trim() && !input.task && typeof body.offer !== 'string') return json(res, 400, { error: 'Say in a few words what happened.' });
       if (overLimit(ctx.person)) return json(res, 429, { error: 'At most 10 reports an hour. Try again later.' });
-      const offer = typeof body.offer === 'string' ? body.offer : undefined;
+      // Only the person's own offer: another person's offer and its card are not theirs to send or answer.
+      const stored = typeof body.offer === 'string' ? getStored(body.offer) : null;
+      const offer = stored && (stored.person ?? null) === (ctx.person ?? null) ? stored.id : undefined;
       const s = await sendReport({ ...input, offerId: offer });
       // Sent from an offer's "See it first": its card is answered.
       if (offer && s.task) {

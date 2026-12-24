@@ -9,6 +9,7 @@ import { KINDS, type Provider } from './providers.ts';
 import { dayOf } from '../web/inboxcalendar.ts';
 import { importRefs, importTarget } from '../kit/lib/claudeimports.mjs';
 import { homeData } from './datahome.ts';
+import { modelfileContext } from './ollamacontext.ts';
 
 /** A function name chat completions accept (^[a-zA-Z0-9_-]{1,64}$) for an MCP tool, unique per server and tool. */
 export function loopFunctionName(server: string, tool: string): string {
@@ -28,16 +29,22 @@ export function loopEndpoint(p: Provider, key: string | null): { baseUrl: string
   return { baseUrl, apiKey: key, headers };
 }
 
-/** Ollama's OpenAI endpoint takes no num_ctx per request: a model runs with the num_ctx of its Modelfile, else the
- *  server's default (OLLAMA_CONTEXT_LENGTH, often 4k-8k), never its trained length (model_info's context_length), and
- *  cuts a longer prompt silently. So: num_ctx from `/api/show`'s parameters, else OLLAMA_DEFAULT_WINDOW; never above the
- *  trained length. TASKDESK_LOOP_CONTEXT sets it for a server with a bigger default. */
-export const OLLAMA_DEFAULT_WINDOW = 8192;
+/** The context Dreamshift asks Ollama for (`options.num_ctx` on its native chat API, agentloop.ts `ollamaContext`): its
+ *  OpenAI endpoint takes no num_ctx, and the server's default (OLLAMA_CONTEXT_LENGTH, 4k in many installs) cuts
+ *  Dreamshift's prompt without a word (#5783). At least OLLAMA_LOOP_WINDOW, more when the Modelfile sets more, never above
+ *  the length the model was trained for (model_info's context_length). TASKDESK_LOOP_CONTEXT sets it by hand. */
+export const OLLAMA_LOOP_WINDOW = 32_768;
 export function ollamaWindow(show: { model_info?: Record<string, unknown>; parameters?: string }): number {
   const trained = Object.entries(show.model_info ?? {}).find(([k]) => k.endsWith('.context_length'))?.[1];
-  const set = Number(/(?:^|\n)\s*num_ctx\s+(\d+)/.exec(show.parameters ?? '')?.[1]);
-  const n = set > 0 ? set : OLLAMA_DEFAULT_WINDOW;
+  const n = Math.max(modelfileContext(show) ?? 0, OLLAMA_LOOP_WINDOW);
   return typeof trained === 'number' && trained > 0 ? Math.min(n, trained) : n;
+}
+
+/** An API's error status as the chat shows it: "Ollama answered 500: <the server's words>", and for a local server what
+ *  to do (it ends with "pick another model", so no bug report is offered). */
+export function loopHttpText(provider: Pick<Provider, 'name'>, status: number, words: string, local: boolean): string {
+  const said = `${provider.name} answered ${status}${words ? `: ${words.replace(/[.\s]+$/, '')}` : ' without a reason'}.`;
+  return local ? `${said} Check that ${provider.name} runs and has the memory for the model, press Resume to try again, or pick another model: ⌘⇧M (⌘K → Model…).` : said;
 }
 
 const WINDOW_TTL = 12 * 3_600_000;
@@ -55,8 +62,8 @@ export function _resetLoopWindowCache(): void {
 }
 
 /**
- * The model's context window in tokens: TASKDESK_LOOP_CONTEXT, else OpenRouter's model list, else what Ollama runs the
- * model with (ollamaWindow), else 32k for LM Studio and 128k for other endpoints.
+ * The model's context window in tokens: TASKDESK_LOOP_CONTEXT, else OpenRouter's model list, else the context
+ * Dreamshift asks Ollama for (ollamaWindow), else 32k for LM Studio and 128k for other endpoints.
  */
 export async function loopWindow(p: Provider, model: string, key: string | null, f: typeof fetch = fetch): Promise<number> {
   const env = Number(process.env.TASKDESK_LOOP_CONTEXT);

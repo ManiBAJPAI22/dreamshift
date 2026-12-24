@@ -140,6 +140,7 @@ test('appServerThread: a whole recorded turn, with the requests Dreamshift sends
   assert.equal(out[0].type, 'thread.started');
   assert.equal(out.at(-1)!.type, 'turn.completed');
   assert.ok(thread.started);
+  assert.equal(thread.threadId, 'id-1');
   assert.ok(thread.lines > 100, 'the handled output lines are counted (the relay skips them on reattach)');
   const sent = f.sent();
   assert.deepEqual(sent.filter((m) => m.method).map((m) => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start']);
@@ -457,4 +458,13 @@ test('AppServerMapper replays consecutive turns on the same thread cleanly', () 
   const done = m.feed({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u2', status: 'completed' } } });
   assert.equal(done[0].type, 'turn.completed');
   assert.equal(m.ended, 'completed');
+});
+
+test('appServerThread: Stop while the next queued turn is taken sends no turn for it', async () => {
+  const f = fake('plain');
+  const ac = new AbortController();
+  const thread = appServerThread(f.spawnChild, { ...opts, nextTurn: async () => (ac.abort(), { input: 'queued' }) });
+  const { error } = await collect((await thread.runStreamed('hi', { signal: ac.signal })).events);
+  assert.match(String((error as Error)?.message), /aborted/);
+  assert.equal(f.sent().filter((m) => m.method === 'turn/start').length, 1);
 });

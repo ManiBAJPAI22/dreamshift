@@ -73,7 +73,7 @@ Now write to the app in its direct message.
 - Text with formatting (bold, italic, strike, code, links), long answers in several messages.
 - Questions come with buttons; tap one, or answer with a number or in your own words. The buttons go once a choice is taken; a button of a question that is closed already answers nothing.
 - Done reports list the next steps as buttons.
-- Audio clips are written down; photos and files reach the agent as files, and the agent can send pictures and videos back.
+- Audio clips are written down; photos and files reach the agent as files (up to 100 MB; the bot says so when one does not load), and the agent can send pictures and videos back.
 - The agent reacts to your message with an emoji.
 - Commands: `new` starts a fresh chat, `stop` stops the agent, `help` lists them, as a plain message or as `/taskdesk new|stop|help` (Slack refuses `/new`, so the slash command has the app's name).
 - What you type in the Dreamshift app in the assistant's chat also shows in Slack ("💻 In Dreamshift: …").
@@ -113,7 +113,7 @@ Now write to the bot in its direct message. Write there, not in a server channel
 - Text with formatting (bold, italic, strike, code, links), long answers in several messages.
 - Questions come with buttons; tap one, or answer with a number or in your own words. The buttons go once a choice is taken; a button of a question that is closed already answers nothing.
 - Done reports list the next steps as buttons.
-- Voice messages are written down; photos and files reach the agent as files, and the agent can send pictures and videos back.
+- Voice messages are written down; photos and files reach the agent as files (up to 100 MB; the bot says so when one does not load), and the agent can send pictures and videos back.
 - "typing…" while the agent works, and the agent reacts to your message with an emoji.
 - Commands: `/new` starts a fresh chat, `/stop` stops the agent, `/help` lists them (slash commands, or the same words as a plain message).
 - What you type in the Dreamshift app in the assistant's chat also shows in Discord ("💻 In Dreamshift: …").
@@ -155,7 +155,7 @@ Now write to the agent's mailbox, or answer its mails.
 
 ### Who may write
 
-Only addresses you linked with a code (or added under **Who may write to the assistant**) reach your agent, and only when the mail provider confirms the sender: an `Authentication-Results` header that the agent's own provider added (its domain, for example `mx.google.com` for Gmail; for another provider the domain of its IMAP server, such as `example.co.uk` for `imap.example.co.uk`, never a public suffix like `co.uk`) must say DMARC passed, or DKIM or SPF passed, for the sender's domain. Headers from anyone else and text in their comments do not count, and a mail with more than one sender is ignored. A forged sender is ignored. Auto-replies, mailing lists and bounces are ignored too, and the agent's own mails carry `Auto-Submitted: auto-replied`, so an out-of-office answer does not start a loop. Linking, the allowlist and Disconnect are the person's own: an agent cannot change them (`403`).
+Only addresses you linked with a code (or added under **Who may write to the assistant**) reach your agent, and only when the mail provider confirms the sender: an `Authentication-Results` header that the agent's own provider added (its domain, for example `mx.google.com` for Gmail; for another provider the domain of its IMAP server, such as `example.co.uk` for `imap.example.co.uk`, never a public suffix like `co.uk`) must say DMARC passed, or DKIM or SPF passed, for the sender's domain. Headers from anyone else, text in their comments and text inside quoted values do not count, and a mail with more than one sender is ignored. A forged sender is ignored. Auto-replies, mailing lists and bounces are ignored too, and the agent's own mails carry `Auto-Submitted: auto-replied`, so an out-of-office answer does not start a loop. Linking, the allowlist and Disconnect are the person's own: an agent cannot change them (`403`).
 
 ### Privacy
 

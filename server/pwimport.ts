@@ -132,13 +132,13 @@ function isZip(data: Buffer): boolean {
 
 // ---------- XML (just enough for KeePass) ----------
 
-type XNode = { name: string; attrs: Record<string, string>; kids: XNode[]; text: string };
+export type XNode = { name: string; attrs: Record<string, string>; kids: XNode[]; text: string };
 
 function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
     if (e[0] === '#') {
       const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : m;
     }
     const named: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
     const key = e.toLowerCase();
@@ -147,9 +147,12 @@ function decodeEntities(s: string): string {
 }
 
 /** A tolerant XML reader: elements, attributes, text and CDATA; comments, declarations and DOCTYPE are skipped. */
-function parseXml(s: string): XNode {
+export function parseXml(s: string): XNode {
   const root: XNode = { name: '#root', attrs: {}, kids: [], text: '' };
   const stack: XNode[] = [root];
+  // How many elements of each name are open: a close tag with none open skips the walk down the stack, else
+  // `<a>` × n then `</b>` × n walked all n open elements for each close tag (quadratic).
+  const open = new Map<string, number>();
   let i = 0;
   while (i < s.length) {
     const lt = s.indexOf('<', i);
@@ -178,7 +181,12 @@ function parseXml(s: string): XNode {
     if (tag.startsWith('/')) {
       // Close up to the matching open element; a stray close tag is ignored.
       const name = tag.slice(1).trim();
-      for (let k = stack.length - 1; k > 0; k--) if (stack[k].name === name) { stack.length = k; break; }
+      if (open.get(name)) {
+        for (let n = stack.pop()!; ; n = stack.pop()!) {
+          open.set(n.name, open.get(n.name)! - 1);
+          if (n.name === name) break;
+        }
+      }
       continue;
     }
     const selfClosing = tag.endsWith('/');
@@ -188,7 +196,10 @@ function parseXml(s: string): XNode {
     const node: XNode = { name: m[1], attrs: {}, kids: [], text: '' };
     for (const a of body.slice(m[0].length).matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) node.attrs[a[1]] = decodeEntities(a[2] ?? a[3] ?? '');
     top.kids.push(node);
-    if (!selfClosing) stack.push(node);
+    if (!selfClosing) {
+      stack.push(node);
+      open.set(node.name, (open.get(node.name) ?? 0) + 1);
+    }
   }
   return root;
 }
@@ -576,10 +587,14 @@ function parseProtonJson(json: unknown, out: Out) {
       const content = obj(data.content);
       const type = str(data.type);
       if (it.state === 2) { out.skip('in the Proton Pass trash'); continue; }
-      const hidden = arr(data.extraFields).map(obj).filter((f) => f.type === 'hidden').map((f) => ({ name: str(f.fieldName), value: str(obj(f.data).content) }));
+      const extra = (kind: string, key: string) => arr(data.extraFields).map(obj).filter((f) => f.type === kind).map((f) => ({ name: str(f.fieldName), value: str(obj(f.data)[key]) }));
+      const codes = extra('totp', 'totpUri').filter((c) => c.value.trim());
+      // A login without a 2FA code of its own takes the first extra one; the others go to the notes.
+      const totp = type === 'login' ? str(content.totpUri) || codes.shift()?.value : undefined;
+      const hidden = [...extra('hidden', 'content'), ...codes];
       const base = { title: str(meta.name), notes: str(meta.note), folder: str(vault.name), sourceId: str(it.itemId), hidden };
       if (type === 'login') {
-        out.add({ ...base, urls: arr(content.urls).map(str), username: str(content.itemUsername) || str(content.username) || str(content.itemEmail), password: str(content.password), totp: str(content.totpUri) });
+        out.add({ ...base, urls: arr(content.urls).map(str), username: str(content.itemUsername) || str(content.username) || str(content.itemEmail), password: str(content.password), totp });
       } else if (type === 'note') out.add({ ...base, kind: 'note', urls: [] });
       else if (type === 'creditCard') {
         out.add({ ...base, kind: 'card', urls: [], card: { name: str(content.cardholderName), number: str(content.number), cvc: str(content.verificationNumber), expiry: str(content.expirationDate) }, hidden: [...hidden, { name: 'PIN', value: str(content.pin) }] });
@@ -658,6 +673,9 @@ function parse1pux(files: Map<string, Buffer>, out: Out) {
 
 // ---------- KeePass XML ----------
 
+/** The strings where KeePassXC and KeePass2Android keep an entry's additional websites (as in keepassxc.ts). */
+const KEEPASS_MORE_URLS = /^(KP2A_URL(_\d+)?|URL_\d+)$/i;
+
 /** The strings of a KeePass entry the import has a place for; a protected string outside them goes into the notes. */
 const KEEPASS_KEYS = new Set(['Title', 'URL', 'UserName', 'Password', 'Notes', 'otp', 'TimeOtp-Secret-Base32', 'TOTP Seed']);
 
@@ -680,7 +698,7 @@ function parseKeepassXml(data: Buffer, out: Out) {
       }
       out.add({
         title: s.Title,
-        urls: [s.URL],
+        urls: [s.URL, ...Object.keys(s).filter((k) => KEEPASS_MORE_URLS.test(k)).map((k) => s[k])],
         username: s.UserName,
         password: s.Password,
         notes: s.Notes,

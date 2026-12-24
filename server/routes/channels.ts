@@ -23,6 +23,15 @@ export type ChannelApi = {
 const apis = new Map<string, ChannelApi>();
 export const addChannelApi = (id: string, a: ChannelApi) => void apis.set(id, a);
 
+/** Every messenger's state besides WhatsApp, as `GET /api/channels/<id>` gives it (the setup checklist reads them). */
+export function channelStates(person: string | null): { id: string; available: boolean; linked: boolean; allowed: number; connected: boolean }[] {
+  return [...apis].map(([id, a]) => {
+    if (!a.available()) return { id, available: false, linked: false, allowed: 0, connected: false };
+    const s = (a.status(person) ?? {}) as { linked?: boolean; allow?: unknown[]; state?: string };
+    return { id, available: true, linked: !!s.linked, allowed: Array.isArray(s.allow) ? s.allow.length : 0, connected: s.state === 'connected' };
+  });
+}
+
 const agentAsks = (ctx: Ctx) => ctx.actor.kind === 'agent' || !!ctx.via;
 
 export function register(router: Router) {

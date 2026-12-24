@@ -12,13 +12,17 @@ import { byAgent, type Ctx } from '../ctx.ts';
 import { finishCallback, gatewayCallback, gatewayRedirect, loopbackRedirect, takeSignin } from '../oauthcallback.ts';
 import { fromThisMachine, localRefused } from '../identity.ts';
 import { cleanMcp, getSettings, saveSettings } from '../settings.ts';
-import { forgetPersonServers, personRules, savePersonRules, userServers } from '../mcp.ts';
+import { forgetPersonServers, personRules, renameInRules, savePersonRules, userServers } from '../mcp.ts';
 import { getPerson, isMultiplayer, type Person } from '../people.ts';
 import { publicHosts } from '../mode.ts';
-import { APP_RETURN, refreshLogins, takeAppLogin } from '../logins.ts';
+import { APP_RETURN, refreshLogins, renameSigninFailed, takeAppLogin } from '../logins.ts';
 import { googleRoute } from '../googlesignin.ts';
 import { markWebReturn, signinReturnBase, signinReturnOrigin, signinReturnProblem, startLink } from '../signinreturn.ts';
-import { KitError, addConnector, deleteKey, gatewayStatus, keyNames, listConnectors, loginFinish, loginStart, removeConnector, searchConnectors, setKey } from '../kit.ts';
+import { KitError, addConnector, deleteKey, gatewayStatus, keyNames, listConnectors, loginFinish, loginStart, removeConnector, renameConnector, searchConnectors, setKey } from '../kit.ts';
+import { forgetCatalog } from './connectorcatalog.ts';
+import { listTasks, updateTask } from '../store.ts';
+import { renameSourceConnector } from '../inbox.ts';
+import { clip } from '../../web/imagerefs.ts';
 
 /** The signed-in person (multiplayer, a person and not an agent), or null. */
 function me(ctx: Ctx): Person | null {
@@ -125,6 +129,7 @@ async function kitRoutes(p: Person, req: http.IncomingMessage, res: http.ServerR
       const body = await readBody(req);
       const output = await addConnector(p, String(body.input ?? ''), typeof body.name === 'string' && body.name ? { name: body.name } : {});
       forgetPersonServers(p.id);
+      forgetCatalog(p.id);
       return json(res, 200, { ok: true, output: output.trim().slice(-2000), connectors: await listConnectors(p) });
     }
     if (what === 'remove' && method === 'POST') {
@@ -133,7 +138,31 @@ async function kitRoutes(p: Person, req: http.IncomingMessage, res: http.ServerR
       // Its sealed sign-in goes with it (connseal.ts).
       dropSeal(p.id, String(body.name ?? ''));
       forgetPersonServers(p.id);
+      forgetCatalog(p.id);
       return json(res, 200, { ok: true, connectors: await listConnectors(p) });
+    }
+    if (what === 'rename' && method === 'POST') {
+      // Its account name, the same for every connector (linear → linear-work); its sign-in, keys and level stay.
+      const body = await readBody(req);
+      const name = String(body.name ?? '');
+      const c = (await gatewayStatus(p)).connectors.find((x) => x.name === name);
+      if (!c) return json(res, 404, { error: 'No such connector.' });
+      if (name === 'github') return json(res, 400, { error: 'GitHub is one sign-in: it keeps its name.' });
+      if (c.protected) return json(res, 400, { error: 'A sign-in on your phone keeps its name: sign it in again on the server first.' });
+      const to = await renameConnector(p, name, typeof body.account === 'string' ? body.account : '');
+      if (to !== name) {
+        // What Dreamshift keeps by the connector's name goes along: folder rules, a failed sign-in, Inbox channels and scheduled chats.
+        savePersonRules(p.id, renameInRules(personRules(p.id), name, to));
+        renameSigninFailed(p.id, name, to);
+        renameSourceConnector(p.id, name, to);
+        for (const t of listTasks()) {
+          if (t.owner !== p.id || !t.workflow?.jobs.some((j) => j.connectors?.includes(name))) continue;
+          updateTask(t.id, { workflow: { jobs: t.workflow.jobs.map((j) => (j.connectors ? { ...j, connectors: j.connectors.map((n) => (n === name ? to : n)) } : j)) } });
+        }
+      }
+      forgetPersonServers(p.id);
+      forgetCatalog(p.id);
+      return json(res, 200, { ok: true, name: to, connectors: await listConnectors(p) });
     }
     if (what === 'keys' && !arg && method === 'GET') return json(res, 200, await keyNames(p));
     if (what === 'keys' && !arg && method === 'POST') {
@@ -186,7 +215,7 @@ export async function oauthCallback(ctx: Ctx, req: http.IncomingMessage, res: ht
   forgetPersonServers(p.id);
   // The Logins page and badge see the new state at once (no notice: the person just did it).
   void refreshLogins(p, { notify: false }).catch(() => {});
-  const back = new URLSearchParams({ connectorLogin: cb.connector, ...(r.ok ? { ok: '1' } : { error: (r.error ?? 'The sign-in did not finish.').slice(0, 200) }) });
+  const back = new URLSearchParams({ connectorLogin: cb.connector, ...(r.ok ? { ok: '1' } : { error: clip(r.error ?? 'The sign-in did not finish.', 200) }) });
   // Started in the iPhone app: back into the app (its in-app browser waits for this address), else the web app.
   const app = takeAppLogin(p.id, cb.connector);
   // Finished in the server browser: the web app refuses that browser (identity.ts localRefused), so a redirect to it
@@ -212,7 +241,7 @@ export function signinResultPage(connector: string, ok: boolean, error?: string)
   const title = ok ? `Signed in to ${name}` : `Sign-in to ${name} failed`;
   const detail = ok
     ? 'The connector is signed in. You can close this page and go back to Dreamshift. Sessions that start from now on have its tools.'
-    : escapeHtml((error ?? 'The sign-in did not finish.').slice(0, 200)) + ' Start the sign-in again in Dreamshift.';
+    : escapeHtml(clip(error ?? 'The sign-in did not finish.', 200)) + ' Start the sign-in again in Dreamshift.';
   return `<!doctype html><meta charset="utf-8"><title>${title}</title>
 <body style="font:14px -apple-system,sans-serif;margin:2rem"><h1 style="font-size:18px">${title}</h1><p>${detail}</p></body>`;
 }

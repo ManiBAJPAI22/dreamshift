@@ -3,12 +3,13 @@ package dev.taskdesk.mobile.api
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.jsonObject
+import dev.taskdesk.mobile.firstChar
 import dev.taskdesk.mobile.tr
 
 /** Someone on a shared server (GET /api/people): names, colors and profile pictures (`avatar`, server/avatars.ts: its
  *  address, when the person has one; else the initial shows) for owners and authors. Single-user: nobody. */
 @Serializable data class PersonItem(val id: String = "", val name: String = "", val color: String? = null, val avatar: String? = null) {
-    val initial: String get() = name.take(1).uppercase()
+    val initial: String get() = firstChar(name).uppercase()
 }
 
 /**
@@ -37,6 +38,10 @@ import dev.taskdesk.mobile.tr
     /** The stored keys it uses, as secret ids (`service/name`). */
     val keys: List<String>? = null,
     val email: String? = null,
+    /** Its account name (linear-work → work), and whether Rename gives it another one (every connector but GitHub's
+     *  one sign-in and a sign-in still on the phone; server/logins.ts). */
+    val account: String? = null,
+    val canRename: Boolean = false,
     /** "Sign in again on the server" goes with a code the server gets (a Microsoft account; POST /api/logins/device). */
     val codeLogin: Boolean = false,
     /** Its level (free, approval, never) and the levels it can have today (server/logins.ts `levelOf`). */
@@ -151,6 +156,11 @@ suspend fun Api.githubSignedIn(): Boolean =
 suspend fun Api.kitRemove(name: String) {
     call("/api/connectors/remove", "POST", mapOf("name" to name), long = true)
 }
+
+/** Its account name, the same for every connector: linear → linear-work, "" back to linear (POST /api/connectors/rename).
+ *  Its sign-in, keys and level stay. Returns the new name. */
+suspend fun Api.kitRename(name: String, account: String): String =
+    (json.parseToJsonElement(call("/api/connectors/rename", "POST", mapOf("name" to name, "account" to account), long = true)).jsonObject["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: name
 
 suspend fun Api.logins(): LoginsPage = json.decodeFromString(LoginsPage.serializer(), call("/api/logins", long = true))
 

@@ -55,6 +55,8 @@
   "Up to date · automatic · {channel}": "À jour · automatique · {channel}",
   "Up to date · automatic": "À jour · automatique",
   "Not on this install": "Absent de cette installation",
+  "Turned off for this whole install (TASKDESK_RETRO=off).": "Désactivé pour toute cette installation (TASKDESK_RETRO=off).",
+  "Your server runs it.": "C’est votre serveur qui s’en charge.",
   "less than an hour ago": "il y a moins d’une heure",
   "{h} h ago": "il y a {h} h",
   "{n} days ago": "il y a {n} jours",
@@ -182,6 +184,7 @@
   "Offline: try again when your Dreamshift answers.": "Hors ligne : réessayez lorsque votre Dreamshift répond.",
   "Started as a new chat": "Démarré comme nouvelle discussion",
   "Command sent": "Commande envoyée",
+  "Back in Bots": "De retour dans Bots",
   "Back in Scheduled": "De retour dans Planifiées",
   "Archived": "Archivé",
   "Back in Active": "De retour dans Actives",
@@ -353,6 +356,7 @@
   "Connect a model": "Connecter un modèle",
   "No AI model is connected yet. Connect one, then reply to go on.": "Aucun modèle d’IA n’est encore connecté. Connectez-en un, puis répondez pour continuer.",
   "it is still starting": "il démarre encore",
+  "another server is open in the app": "un autre serveur est ouvert dans l’app",
   "Dreamshift is not reachable right now. Check your phone's connection.": "Dreamshift est injoignable pour le moment. Vérifiez la connexion de votre téléphone.",
   "Dreamshift is not reachable right now. Is Tailscale on?": "Dreamshift est injoignable pour le moment. Tailscale est-il activé ?",
   "{version} (build {build})": "{version} (build {build})",
@@ -604,5 +608,7 @@
   "Port 443 is already used by another program": "Le port 443 est déjà utilisé par un autre programme",
   "The server has no public IPv4 address": "Le serveur n’a pas d’adresse IPv4 publique",
   "Port 443 is blocked from outside by a firewall in front of the server": "Le port 443 est bloqué depuis l’extérieur par un pare-feu devant le serveur",
-  "The server could not set up the Dreamshift network": "Le serveur n’a pas pu configurer le réseau Dreamshift"
+  "The server could not set up the Dreamshift network": "Le serveur n’a pas pu configurer le réseau Dreamshift",
+  "the invite link has expired. Make a new one on a device that is already connected": "le lien d’invitation a expiré. Créez-en un nouveau sur un appareil déjà connecté",
+  "the invite link was used already. Make a new one on a device that is already connected": "le lien d’invitation a déjà été utilisé. Créez-en un nouveau sur un appareil déjà connecté"
 }

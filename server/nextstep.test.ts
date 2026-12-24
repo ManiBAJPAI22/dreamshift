@@ -17,12 +17,12 @@ const store = await import('./store.ts');
 const { dreamshiftTools, callApi } = await import('./tools.ts');
 const { LOCAL_CTX } = await import('./ctx.ts');
 
-const doneTask = async (steps: { label: string; kind: 'here' | 'new'; prompt?: string; reply?: string }[]) => {
+const doneTask = async (steps: { label: string; kind: 'here' | 'new'; prompt?: string; reply?: string }[], extra: Record<string, unknown> = {}) => {
   const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
   store.updateTask(t.id, { lastMode: 'wait', status: 'input', pending: 'done' });
   const outcome = { ask: null, done: null };
   const report = dreamshiftTools(t.id, () => outcome as never).find((x) => x.name === 'report_done')!;
-  await report.handler({ summary: 'Done', next_steps: steps.map((s) => ({ ...s, description: 'd' })) });
+  await report.handler({ summary: 'Done', next_steps: steps.map((s) => ({ ...s, description: 'd' })), ...extra } as never);
   return t;
 };
 
@@ -46,4 +46,42 @@ test('several "new" next steps at once: each starts a task, this task stays open
   assert.equal(body.newTaskIds?.length, 2);
   assert.equal(body.archived, false);
   assert.notEqual(store.getTask(t.id)?.status, 'archived');
+});
+
+test('alternatives (one_of): the card says so, and only one of its steps can start', async () => {
+  const t = await doneTask([{ label: 'Fix it (option A)', kind: 'here' }, { label: 'Fix it (option B)', kind: 'here' }], { one_of: true });
+  const done = store.getEvents(t.id).findLast((e) => e.kind === 'done');
+  assert.equal(done?.kind === 'done' && done.oneOf, true);
+  const both = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/next`, { indices: [0, 1] });
+  assert.equal(both.status, 400);
+  // One step alone is no choice between alternatives: no flag.
+  const single = await doneTask([{ label: 'Fix it', kind: 'here' }], { one_of: true });
+  const d1 = store.getEvents(single.id).findLast((e) => e.kind === 'done');
+  assert.equal(d1?.kind === 'done' && d1.oneOf, undefined);
+});
+
+test('a next step without a description still makes the done card; its line comes from the reply or prompt', async () => {
+  const { stepDescription } = await import('./tools.ts');
+  assert.equal(stepDescription({ label: 'Send the code', description: '  Sends it.  ' }), 'Sends it.');
+  assert.equal(stepDescription({ label: 'Send the code', reply: 'NEXT-STEP-5521' }), 'NEXT-STEP-5521');
+  assert.equal(stepDescription({ label: 'Fix it', kind: 'new', prompt: 'Fix the cache. Then run the tests.' }), 'Fix the cache.');
+  assert.equal(stepDescription({ label: 'Go on', reply: 'go on' }), undefined);
+  assert.equal(stepDescription({ label: 'Go on' }), undefined);
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  store.updateTask(t.id, { lastMode: 'wait', status: 'input', pending: 'done' });
+  const outcome = { ask: null, done: null as null | { nextSteps?: { description?: string }[] } };
+  const report = dreamshiftTools(t.id, () => outcome as never).find((x) => x.name === 'report_done')!;
+  const { z } = await import('zod');
+  const args = { summary: 'next step test', next_steps: [{ label: 'Send the code', kind: 'here', reply: 'NEXT-STEP-5521' }] };
+  assert.ok(z.object(report.shape).safeParse(args).success, 'the schema takes a step without a description');
+  const r = await report.handler(args);
+  assert.notEqual(r.isError, true, JSON.stringify(r));
+  const done = store.getEvents(t.id).findLast((e) => e.kind === 'done') as { nextSteps?: { description?: string }[] } | undefined;
+  assert.equal(done?.nextSteps?.[0]?.description, 'NEXT-STEP-5521');
+});
+
+test('the line under a button comes from what its click sends: the prompt for "new", the reply otherwise (#5903)', async () => {
+  const { stepDescription } = await import('./tools.ts');
+  assert.equal(stepDescription({ label: 'More', kind: 'new', reply: 'Ask about the schedule.', prompt: 'Prepare a report.' }), 'Prepare a report.');
+  assert.equal(stepDescription({ label: 'Go on', kind: 'here', prompt: 'Prepare a report.' }), undefined);
 });

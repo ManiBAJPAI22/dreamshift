@@ -179,6 +179,13 @@ struct Markdown: View {
             if let p = run.inlinePresentationIntent, p.contains(.code) {
                 a[run.range].font = .system(.footnote, design: .monospaced)
                 a[run.range].backgroundColor = Palette.surfaceStrong
+                // A file path ("~/work/report.pdf", "web/App.tsx:120"; ChatPath): a tap opens it in the local browser
+                // (the chat's openURL, TaskDetailView `openLink`), dotted underline as on the web.
+                let text = String(a[run.range].characters)
+                if run.link == nil, ChatPath.of(text) != nil, let link = ChatPath.link(text) {
+                    a[run.range].link = link
+                    a[run.range].underlineStyle = Text.LineStyle(pattern: .dot)
+                }
             }
         }
         return a

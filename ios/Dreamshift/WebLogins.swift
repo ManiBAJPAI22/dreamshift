@@ -10,6 +10,17 @@ import SwiftUI
 /// them after Face ID and hands them over for that one request: Dreamshift fetches the approved site's login(s) with them
 /// and drops the tokens; only those logins stay in its memory for the approval's time.
 enum LoginsKey {
+    /// Makes (or reuses) this phone's key and sends its public half, signed with the guard key (Face ID): from then on the
+    /// server counts this phone as set up (Your devices › Phone, Website logins › Set up). Returns the public key.
+    static func publish(api: API, replace: Bool) async throws -> String {
+        let pub = try (replace ? nil : existing()) ?? make()
+        let text = keyText(pub)
+        _ = try MacGuardKey.publicKey()
+        let signature = try await MacGuardKey.sign(text, reason: tr("Set up website logins on this phone"))
+        _ = try await api.send("/api/vault/logins/key", method: "POST", body: ["publicKey": pub, "text": text, "signature": signature, "replace": replace], timeout: 20)
+        return pub
+    }
+
     private static let service = KeychainNames.webLogins
     private static let account = "secure-enclave-key"
 
@@ -356,8 +367,9 @@ struct WebLoginsSections: View {
     let reload: () async -> Void
     @State private var busy: String?
     @State private var note: (ok: Bool, text: String)?
-    @State private var adding = false
-    @State private var other: String?
+    /// `-demoPwConnect onepassword|bitwarden|keepassxc` (simulator shots, scripts/ios-shots.sh pwguide): that Connect sheet open.
+    @State private var adding = UserDefaults.standard.string(forKey: "demoPwConnect") == "onepassword"
+    @State private var other: String? = UserDefaults.standard.string(forKey: "demoPwConnect").flatMap { $0 == "bitwarden" || $0 == "keepassxc" ? $0 : nil }
     @State private var removing: LoginVaultInfo?
 
     /// The connected password managers' vaults (Dreamshift's own vaults are under Your vaults).
@@ -570,11 +582,7 @@ struct WebLoginsSections: View {
         busy = "key"
         defer { busy = nil }
         do {
-            let pub = try (replace ? nil : LoginsKey.existing()) ?? LoginsKey.make()
-            let text = LoginsKey.keyText(pub)
-            _ = try MacGuardKey.publicKey()
-            let signature = try await MacGuardKey.sign(text, reason: tr("Set up website logins on this phone"))
-            _ = try await api.send("/api/vault/logins/key", method: "POST", body: ["publicKey": pub, "text": text, "signature": signature, "replace": replace], timeout: 20)
+            let pub = try await LoginsKey.publish(api: api, replace: replace)
             note = (true, page.paired == true ? tr("Key {code} is set. Your computer gives this phone its vaults by itself within a few minutes.", ["code": LoginsKey.code(pub)]) : tr("Key {code} is set. Now add a vault.", ["code": LoginsKey.code(pub)]))
         } catch MacGuardKey.Failure.cancelled {
             return
@@ -657,7 +665,9 @@ struct AddVaultSheet: View {
                     }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red).font(.subheadline) } }
+                ConnectGuideSection(manager: "onepassword") // i18n-ignore: id
             }
+            .demoPwScroll() // simulator shots only (-demoPwAnchor); nothing otherwise
             .navigationTitle(tr("Add a vault"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -773,7 +783,9 @@ struct OtherManagerSheet: View {
                     Text(LocalizedStringKey(how + " " + tr("Put only logins there that agents may use without asking you. Passwords and keys are checked, kept on this server only, and never shown or sent back.")))
                 }
                 if let error { Section { Text(error).foregroundStyle(.red).font(.subheadline) } }
+                ConnectGuideSection(manager: manager)
             }
+            .demoPwScroll() // simulator shots only (-demoPwAnchor); nothing otherwise
             .navigationTitle(tr(SettingsTree.Passwords.connectManager))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

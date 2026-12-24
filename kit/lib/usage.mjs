@@ -100,6 +100,10 @@ export function recordUsage(input, now = Date.now()) {
   if (!limits || typeof input.session_id !== 'string') return null
   const u = readUsage()
   for (const [id, e] of Object.entries(u.sessions)) if (!(now - Date.parse(e.at) < KEEP)) delete u.sessions[id]
+  // The same values again are the timed re-run of a session without a new answer: they stay as old as they are, or an
+  // idle terminal's 40% would count as newer than the 99% another session just reported.
+  const had = u.sessions[input.session_id]
+  if (had && WINDOWS.every(([k]) => had[k]?.used === limits[k]?.used && had[k]?.resetsAt === limits[k]?.resetsAt)) return limits
   u.sessions[input.session_id] = {
     entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT || 'cli',
     source: 'terminal',
@@ -121,7 +125,8 @@ export function parseWindows(input) {
   const out = {}
   for (const w of Array.isArray(list) ? list : []) {
     const key = windowOf(String(w?.label ?? ''))
-    const used = pct(Number(w?.percentUsed ?? w?.used_percentage ?? w?.percent))
+    const raw = w?.percentUsed ?? w?.used_percentage ?? w?.percent
+    const used = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? pct(Number(raw)) : null
     if (!key || used === null) continue
     const t = typeof w.resetsAt === 'number' ? w.resetsAt * (w.resetsAt > 1e12 ? 0.001 : 1) : Date.parse(w?.resetsAt ?? '') / 1000
     if (!out[key] || used > out[key].used) out[key] = { used, resetsAt: Number.isFinite(t) && t > 0 ? Math.round(t) : null }

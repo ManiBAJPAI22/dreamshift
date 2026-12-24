@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { api, type Bot, type Task } from "./api.ts";
+import { isGoalTrackingActive } from "./botlist.ts";
 import { charts, metrics, type Chart } from "../server/goaltypes.ts";
 import { I } from "./icons.tsx";
 import { Badge, Button, Dialog, IconButton, Select } from "./ui.tsx";
@@ -88,7 +89,7 @@ function Trend({ goal, compact = false }: { goal: Goal; compact?: boolean }) {
   const latest = data.at(-1)!.value;
   const baseline = data.find((r) => r.value != null)?.value ?? null;
   const distance = baseline == null ? 0 : goal.target - baseline;
-  const done = latest != null && (goal.direction === "down" ? latest <= goal.target : latest >= goal.target);
+  const done = goalOnTarget(goal);
   const fraction = done
     ? 1
     : latest == null || baseline == null || !distance || distance > 0 !== (goal.direction === "up")
@@ -280,11 +281,7 @@ export function useChatGraph(task: Task) {
   return { available, goal, hidden, choose, toggle, setVisible, showGoal };
 }
 
-export function isGoalTrackingActive(task: Task, goal: Goal): boolean {
-  if (!goal.tracking) return false;
-  const job = task.workflow?.jobs.find((j) => j.id === goal.id);
-  return job ? !job.paused : !goal.paused;
-}
+export { isGoalTrackingActive };
 
 export function GoalTile({ task, goal, onOpen, expanded, controls }: {
   task: Task;
@@ -535,7 +532,7 @@ function MetricCard({ task, goal, ask, onClose }: { task: Task; goal: Goal; ask:
     if (!busy) setTrackingPreview(null);
   };
   const pendingBaseline = goal.readings[0].value == null;
-  const met = last.value != null && (goal.direction === "down" ? last.value <= goal.target : last.value >= goal.target);
+  const met = goalOnTarget(goal);
   const hasTrend = hasGoalValue(goal);
   const job = task.workflow?.jobs.find((j) => j.id === goal.id);
   const status = pendingBaseline

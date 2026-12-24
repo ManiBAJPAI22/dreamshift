@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, verify } from 'node:crypto';
+import { createECDH, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 
 process.env.TASKDESK_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'td-push-'));
-const { apnsConfig, approvalBody, cardOf, categoryOf, devicesFor, forDevice, groupId, kindOf, message, providerToken, registerDevice, removeDevice, shouldNotify, shouldRetract, sid8, sidOf, taskAps, viewOf, wants, webActions, withSid } = await import('./push.ts');
+const { apnsConfig, approvalBody, cardOf, categoryOf, devicesFor, forDevice, groupId, kindOf, message, notifyPersonTask, providerToken, registerDevice, removeDevice, shouldNotify, shouldRetract, sid8, sidOf, taskAps, viewOf, wants, webActions, withSid } = await import('./push.ts');
 const { saveSettings } = await import('./settings.ts');
 const { fcmData } = await import('./fcm.ts');
 
@@ -119,6 +119,8 @@ test('cardOf: the open question and its first real option answer from the notifi
   assert.deepEqual(cardOf({ pending: 'ask' } as never, [ask({ options: opts, more: [{ question: 'When?', options: [{ label: 'Now' }] }] })] as never), { kind: 'ask', askId: 'a1' });
   // A merge, split or Mac proposal is Dreamshift's own question: never answered blind from the lock screen.
   assert.deepEqual(cardOf({ pending: 'ask', asking: true } as never, [ask({ options: [{ label: 'Split' }], proposal: { kind: 'split' } })] as never), { kind: 'ask', askId: 'a1' });
+  // An agent's GitHub draft posts in public: the person reads its text on the card first.
+  assert.deepEqual(cardOf({ pending: 'ask' } as never, [ask({ options: [{ label: 'Report it (via GitHub)', reply: 'report-send' }, { label: 'Not now', reply: 'report-no' }], report: 'r1' })] as never), { kind: 'ask', askId: 'a1' });
   // Answered or closed cards do not count; a done card does.
   assert.equal(cardOf({ pending: 'ask' } as never, [ask({ options: opts, answered: true })] as never), null);
   assert.deepEqual(cardOf({ pending: 'done' } as never, []), { kind: 'done' });
@@ -333,4 +335,16 @@ test('the badge counts what the lists show: not the assistant’s chat between i
   assert.equal(badgeFor(null), before, 'a reply read in the messenger has no row');
   updateTask(assistant.id, { pending: 'ask', asking: true });
   assert.equal(badgeFor(null), before + 1, 'an open card does');
+});
+
+test('notifyPersonTask: a handover offer follows the account switch, not question', async (ctx) => {
+  const { addWebSub } = await import('./webpush.ts');
+  const ecdh = createECDH('prime256v1'); ecdh.generateKeys();
+  const keys = { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') };
+  addWebSub({ endpoint: 'https://fcm.googleapis.com/fcm/send/account-off', keys, off: ['account'] }, 'bob');
+  addWebSub({ endpoint: 'https://fcm.googleapis.com/fcm/send/question-off', keys, off: ['question'] }, 'bob');
+  const pushed: string[] = [];
+  ctx.mock.method(globalThis, 'fetch', async (url: string) => (pushed.push(url), new Response(null, { status: 201 })));
+  await notifyPersonTask('bob', 't1', 'Take over Deploy bot?', 'Ann hands this Bot over to you.');
+  assert.deepEqual(pushed, ['https://fcm.googleapis.com/fcm/send/question-off']);
 });

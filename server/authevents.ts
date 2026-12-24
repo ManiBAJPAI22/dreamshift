@@ -1,4 +1,4 @@
-// The sign-in log: every renewal, refusal and sign-out of an AI provider's login (Claude, Codex, Antigravity, other ACP
+// The sign-in log: every sign-in, renewal, refusal and sign-out of an AI provider's login (Claude, Codex, Antigravity, other ACP
 // agents), one JSON line each in <data>/auth/YYYY-MM-DD.jsonl, and one line in the service log. It is the evidence for
 // the login rework (docs/logins.md): which provider and account signs out, how often, after what, and how many turns ran
 // on that login at the time (two processes that renew one rotating refresh token sign each other out).
@@ -9,10 +9,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './store.ts';
+import { clip } from '../web/imagerefs.ts';
 
 export type AuthProviderKind = 'claude' | 'codex' | 'antigravity' | 'acp';
 
 export type AuthEventKind =
+  /** A sign-in finished (`detail.how`: browser, loopback, paste, setup-token, terminal, key, from computer, moved). */
+  | 'signed_in'
   /** An access token was renewed with the refresh token. */
   | 'renewed'
   /** A renewal failed (network, 5xx, or the provider refused it; `detail.terminal` when the login ended for good). */
@@ -63,7 +66,7 @@ function prune(now: number) {
 
 /** Cuts anything that could be a credential out of a text before it is logged. */
 export function redactAuthText(text: string): string {
-  return text
+  const redacted = text
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, 'sk-ant-…')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, '<jwt>')
     .replace(/\b(ya29|1\/\/)[A-Za-z0-9._-]{10,}/g, '<google-token>')
@@ -72,8 +75,8 @@ export function redactAuthText(text: string): string {
     .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 …')
     .replace(/\b(access_token|refresh_token|id_token|api[_-]?key|client_secret|secret|password|code|token)(\\?["']?\s*[=:]\s*\\?["']?)[^\s"'\\&,}]{8,}/gi, '$1$2…')
     .replace(/(?=[A-Za-z0-9_\-+/=]*\d)(?=[A-Za-z0-9_\-+/=]*[A-Za-z])[A-Za-z0-9_\-+/=]{32,}/g, '…')
-    .replace(/[A-Za-z0-9_\-+/=]{48,}/g, '…')
-    .slice(0, MAX_TEXT);
+    .replace(/[A-Za-z0-9_\-+/=]{48,}/g, '…');
+  return clip(redacted, MAX_TEXT);
 }
 
 function clean(e: AuthEvent): AuthEvent {
@@ -96,6 +99,11 @@ export function recordAuthEvent(event: Omit<AuthEvent, 'at'> & { at?: number }):
   const extra = [e.concurrent !== undefined ? `concurrent=${e.concurrent}` : '', e.task ? `task=${e.task}` : '', e.reason ? `(${e.reason})` : ''].filter(Boolean).join(' ');
   console.warn(`[auth] ${e.provider} ${e.account}${e.person ? ` of ${e.person}` : ''}: ${e.kind}${extra ? ` ${extra}` : ''}`);
   return e;
+}
+
+/** Records a finished sign-in (`signed_in`). `how`: the way it came in, a plain word, never a code or token. */
+export function recordSignIn(provider: AuthProviderKind, account: string, person: string | null, how: string, detail: AuthEvent['detail'] = {}): AuthEvent {
+  return recordAuthEvent({ provider, account, person, kind: 'signed_in', detail: { how, ...detail } });
 }
 
 /** The events from `since` to `until` (not further back than KEEP_DAYS), oldest first, the newest MAX_ROWS; `person`

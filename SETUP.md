@@ -184,7 +184,7 @@ Check: the app shows the same chats as the desktop app.
 The desktop app also runs on Windows (and Linux, 6b3), as a window on a Dreamshift server: the service itself runs on a
 Mac or a Linux server, not on Windows.
 
-**Install:** download [TaskdeskSetup.exe](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/TaskdeskSetup.exe)
+**Install:** download [DreamshiftSetup.exe](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/DreamshiftSetup.exe)
 and run it. It installs Dreamshift for you alone (no admin) into `%LOCALAPPDATA%\taskdesk`, with a Start menu and a
 desktop shortcut; Apps & features uninstalls it. It is code-signed; while the certificate is still new to
 SmartScreen, it may ask once: More info › Run anyway. The first page asks for your server's invite link (`taskdesk://join?…`, the one its setup gave you; a new one from
@@ -215,7 +215,7 @@ the same way.
 ```powershell
 pnpm install --frozen-lockfile --ignore-scripts
 node node_modules/electron/install.js
-node scripts/build-desktop.mjs --zip --installer   # dist-desktop\Taskdesk-win32-x64\Taskdesk.exe, the .zip, dist-desktop\installer\TaskdeskSetup.exe
+node scripts/build-desktop.mjs --zip --installer   # dist-desktop\Taskdesk-win32-x64\Taskdesk.exe, the .zip, dist-desktop\installer\DreamshiftSetup.exe
 ```
 
 The zip (also the `Taskdesk-win32-x64` artifact of every CI run, "Desktop app (Windows)") is the same app without an
@@ -223,7 +223,7 @@ installer: unzip it anywhere and start `Taskdesk.exe`; it does not update itself
 
 **Code signing** (`scripts/windows-sign.mjs`, with the Windows SDK's signtool 10.0.22621 or newer): the build signs
 every .exe and .dll of the app that has no signature yet, and with `--installer` also Squirrel's Update.exe, its stubs
-and TaskdeskSetup.exe, all timestamped. Two ways:
+and DreamshiftSetup.exe, all timestamped. Two ways:
 
 - Azure Artifact Signing: `AZURE_SIGNING_ENDPOINT` (the region's endpoint, e.g. `https://weu.codesigning.azure.net`
   for West Europe), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_DLIB` (the x64
@@ -245,8 +245,8 @@ brings its own Node.js; the tour installs Claude Code into your home when it is 
 beta and stable release `vX.Y.Z…` and, under fixed names, on the release `desktop`:
 
 - **AppImage** (recommended, updates itself):
-  [Taskdesk-x86_64.AppImage](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Taskdesk-x86_64.AppImage)
-  or [Taskdesk-aarch64.AppImage](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Taskdesk-aarch64.AppImage).
+  [Dreamshift-x86_64.AppImage](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Dreamshift-x86_64.AppImage)
+  or [Dreamshift-aarch64.AppImage](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Dreamshift-aarch64.AppImage).
   Put it where it stays (for example `~/Applications`), `chmod +x` it and start it. On its first start it adds itself
   to the app menu (`~/.local/share/applications/taskdesk.desktop`, with the icon and the `taskdesk://` handler) and to
   the sign-in start (`~/.config/autostart/taskdesk.desktop`); both follow the file when you move it. Settings › App ›
@@ -261,28 +261,28 @@ beta and stable release `vX.Y.Z…` and, under fixed names, on the release `desk
   ```bash
   sudo curl -fsSLo /usr/share/keyrings/taskdesk-archive-keyring.asc https://dreamshift.dev/linux/taskdesk.asc
   sudo curl -fsSLo /etc/apt/sources.list.d/taskdesk.sources https://dreamshift.dev/linux/taskdesk.sources
-  sudo apt update && sudo apt install taskdesk
+  sudo apt update && sudo apt install dreamshift
   ```
 
-  Or download [taskdesk_amd64.deb](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/taskdesk_amd64.deb)
-  ([arm64](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/taskdesk_arm64.deb)) and
-  `sudo apt install ./taskdesk_amd64.deb`: the package brings the same two files, so the repository is set up either way.
+  Or download [dreamshift_amd64.deb](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/dreamshift_amd64.deb)
+  ([arm64](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/dreamshift_arm64.deb)) and
+  `sudo apt install ./dreamshift_amd64.deb`: the package brings the same two files, so the repository is set up either way.
 - **dnf** (Fedora, RHEL and the like; x86_64 and aarch64):
 
   ```bash
   sudo curl -fsSLo /etc/yum.repos.d/taskdesk.repo https://dreamshift.dev/linux/taskdesk.repo
   sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-taskdesk https://dreamshift.dev/linux/taskdesk.asc
-  sudo dnf install taskdesk
+  sudo dnf install dreamshift
   ```
 
-  Or `sudo dnf install ./taskdesk-x86_64.rpm` from
-  [taskdesk-x86_64.rpm](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/taskdesk-x86_64.rpm)
-  ([aarch64](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/taskdesk-aarch64.rpm)), which brings
+  Or `sudo dnf install ./dreamshift-x86_64.rpm` from
+  [dreamshift-x86_64.rpm](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/dreamshift-x86_64.rpm)
+  ([aarch64](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/dreamshift-aarch64.rpm)), which brings
   the repository too. openSUSE: `sudo zypper addrepo https://dreamshift.dev/linux/taskdesk.repo`
   after `sudo rpm --import https://dreamshift.dev/linux/taskdesk.asc`.
 
-The packages install to `/opt/Taskdesk` with the menu entry, the icon, the `taskdesk://` handler and the launcher
-`taskdesk-desktop` (not `taskdesk`: that is the command line of section 3). A server's address: the start page's
+The packages install to `/opt/Dreamshift` with the menu entry, the icon, the `taskdesk://` handler and the launcher
+`dreamshift-desktop` (`taskdesk-desktop` until 2027-03-31; not `dreamshift` or `taskdesk`: those are the command line of section 3). A server's address: the start page's
 "Connect to a server instead", `--server=https://…` once, or later File › Server › Add Server…, Settings › Environments › Connection ›
 Connection or ⌘K (on every computer, the Mac too). The app's own service runs only while no server is set;
 `TASKDESK_LOCAL_SERVICE=0` turns it off.
@@ -328,8 +328,8 @@ repositories (`createrepo-c` for dnf).
 ## 6b4. macOS app from the download (optional)
 
 Instead of a checkout and `./scripts/install.sh` (sections 1–2), the Mac can take the signed app:
-[Apple silicon](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Taskdesk-arm64.dmg) or
-[Intel](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Taskdesk-x64.dmg). Open it and drag Dreamshift into Applications (the app offers to move itself there when started from elsewhere).
+[Apple silicon](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Dreamshift-arm64.dmg) or
+[Intel](https://github.com/dreamshiftdev/dreamshift/releases/download/desktop/Dreamshift-x64.dmg). Open it and drag Dreamshift into Applications (the app offers to move itself there when started from elsewhere).
 It carries the service and its own Node.js: on the first start it sets up the launchd job `dev.taskdesk.service`
 (macOS only: launchd keeps the service running when the app is closed; data in `~/.taskdesk`, log
 `~/.taskdesk/service.log`) and opens the welcome tour, which asks where agents run and installs what Dreamshift needs when it is missing: Claude Code,
@@ -402,7 +402,7 @@ What is different in server mode:
 - **Connector sign-ins** (OAuth) without a browser on the server: `⇧M` → "Open Claude Code on this server" → `/mcp` → the connector → Authenticate, open the link on your device, and paste the `localhost` address the browser ends on into `⇧M`. Add connectors with `taskdesk add <name>` in a Dreamshift terminal.
 - **Phone app (iPhone and Android):** in the desktop app, `⇧I` (or `⌘K` → "Connect phone…", Settings › Environments › Add › Add phone) shows your phone invite link as a QR code: scan it on the app's pairing screen (iPhone: the Camera app works too; Android: scan it in the app, not with the camera app). One scan joins the network and pairs; no SSH needed; keep the code private. On a shared server (people.json) each person has their own token in `/srv/taskdesk/data/mobile-tokens/<person>`, made when the service starts; the phone code carries it. **Notifications** in the browser: `⌘K` → "Browser notifications: on".
 - **Updates by themselves:** `install-server.sh` sets up a timer (`taskdesk-update.timer`, every 5 minutes) that runs `scripts/update-server.sh --auto` as root in the deploy checkout and follows the update channel; a new version that restarts the service is bundled: while chats work, at most one restart every 15 minutes (`TASKDESK_UPDATE_GAP` seconds), also when someone runs `update-server.sh` by hand; without a working chat, and with Update now or `RESTART_NOW=1`, it goes at once. Admins change it in the app without a root shell: Settings › Maintenance › Server updates (Update now ⇧U, channel Stable, Beta or Edge, pause), also an agent through `POST /api/server-update`. The service never gets root: it only leaves a request in `/srv/taskdesk/data/update/`, a path unit starts the update, and the result shows from `/var/lib/taskdesk-update/status.json` (output of the last run: `last.log` there). A server from before this: run `sudo ./scripts/update-server.sh` once, it sets the timer up. `TASKDESK_AUTO_UPDATE=0` keeps it off. Details: [docs/deploy.md](docs/deploy.md), "Updates: how it fits together".
-- **Update by hand:** `sudo ./scripts/update-server.sh` in the checkout (fetch the trunk, install; it restarts the service only when `server/`, a `web/` or `kit/` file the service imports, `native/`, the packages or the unit changed, so a UI-only change keeps every chat running; `RESTART=1` forces a restart, `RESTART=0` skips it). Only merged code goes live: both scripts refuse a checkout that is not on the trunk, has uncommitted changes or is older than the live commit (`/etc/taskdesk/deployed-commit`); `DEPLOY_BRANCH=1` deploys anyway. Test a branch on a second instance (`env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_DATA=/tmp/td-test TASKDESK_PORT=5271 node server/index.ts`). It works for a root-owned detached deploy copy too: run with sudo from a user with `gh auth login`, and the fetch uses that login for this one command (nothing stored for root). Or fetch from a local clone: `sudo UPDATE_FROM=~/Source/taskdesk ./scripts/update-server.sh` (its `origin/master`); `UPDATE_REF=<branch|tag|sha>` picks another commit. apt waits for a held lock (unattended-upgrades) up to `APT_LOCK_WAIT` seconds (900). Two installs never run at once (the second waits), and Ubuntu's needrestart never restarts Dreamshift or its agents after a library update (`/etc/needrestart/conf.d/50-taskdesk.conf`). Logs: `journalctl -u taskdesk -f`.
+- **Update by hand:** `sudo ./scripts/update-server.sh` in the checkout (fetch the trunk, install; it restarts the service only when `server/`, a `web/` or `kit/` file the service imports, `native/`, the packages or the unit changed, so a UI-only change keeps every chat running; `RESTART=1` forces a restart, `RESTART=0` skips it). Only merged code goes live: both scripts refuse a checkout that is not on the trunk, has uncommitted changes or is older than the live commit (`/etc/taskdesk/deployed-commit`); `DEPLOY_BRANCH=1` deploys anyway. Test a branch on a second instance (`env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_REPORT_URL=off TASKDESK_DATA=/tmp/td-test TASKDESK_PORT=5271 node server/index.ts`). It works for a root-owned detached deploy copy too: run with sudo from a user with `gh auth login`, and the fetch uses that login for this one command (nothing stored for root). Or fetch from a local clone: `sudo UPDATE_FROM=~/Source/taskdesk ./scripts/update-server.sh` (its `origin/master`); `UPDATE_REF=<branch|tag|sha>` picks another commit. apt waits for a held lock (unattended-upgrades) up to `APT_LOCK_WAIT` seconds (900). Two installs never run at once (the second waits), and Ubuntu's needrestart never restarts Dreamshift or its agents after a library update (`/etc/needrestart/conf.d/50-taskdesk.conf`). Logs: `journalctl -u taskdesk -f`.
 - **Restart without lost work:** a stop or restart of `taskdesk.service` lets each working agent finish its current tool call first (a build or a test it started ends and its result is saved in the session), then ends the session; after the start the chat goes on by itself. The wait is at most `TASKDESK_DRAIN_SECONDS` (30, in `/etc/taskdesk/env`); a tool call still running then is cut off as before. The web UI keeps answering meanwhile; messages sent then wait for the start. Multiplayer chat units are not bound to the service (`taskdesk-as` starts them without `BindsTo=`): the service ends them itself, and one left from a crash on its next start.
 - What works where, feature by feature: [docs/server-parity.md](docs/server-parity.md).
 - **Network:** the service listens on `127.0.0.1:5270` and on the unix sockets `/run/taskdesk/http.sock` (for the Dreamshift network's node) and `/run/taskdesk/admin.sock` (for scripts on the server), both 0600 and owned by `taskdesk`. The node's `serve` puts the first one on the Dreamshift network (`taskdesk.mesh.internal`, [docs/mesh.md](docs/mesh.md)) and names each request's person; `mesh.sh` puts that name into `TASKDESK_PUBLIC_HOSTS` (comma list) so the Host, media and WebSocket checks accept it. Any other Host gets 403.
@@ -477,7 +477,9 @@ Server agents run things on the person's computer (a paired Mac, Windows PC or L
 
 ### Several people
 
-One server can serve a team. Each person joins with their own invite link (`add-person.sh <id>`, then `sudo taskdesk-join <id>`, [docs/deploy.md](docs/deploy.md); or Settings › Team in the app), sees only their own chats (admins see everyone's), and their agents run as their own Linux user `td-<id>`, with their own `~/.claude`, connectors, keys and repos.
+One server can serve a team. Each person joins with their own invite link (`add-person.sh <id>`, then `sudo taskdesk-join <id>`, [docs/deploy.md](docs/deploy.md); or Settings › Team in the app), and their agents run as their own Linux user `td-<id>`, with their own `~/.claude`, connectors, keys and repos.
+
+Chats are shared: everyone on the server can read everyone's chats (Messenger and Inbox conversations stay their owner's) and write in them. A chat's turns always run as its owner, so what a teammate sends (a message, a card's answer, a next step, a decision, Resume) does not reach the agent at once: it waits on a card in the owner's chat ("Message from …", **Allow** / **Decline**, keys 1 and 2, also in ⌘K) and in their Needs you, with a push. Only the owner's own click on Allow sends it, as the teammate wrote it (the chat names its writer); Decline drops it. Admins are teammates here too. Stop works for everyone (it runs nothing). The people on a Bot's team write in its chat directly: the owner put them there ([docs/bots.md](docs/bots.md)). Everyone sees this once when they first open the app on a shared server.
 
 1. `sudo TASKDESK_MULTIPLAYER=1 ./scripts/install-server.sh`: installs the root wrapper `/usr/local/libexec/taskdesk-as` (from `deploy/taskdesk-as`; it starts each chat as a transient systemd unit `td-task-*` of that person's user, with a sandbox, and the incognito boxes in `/var/lib/tdx`), its sudoers rule `/etc/sudoers.d/taskdesk-as` (the service may run only that wrapper as root), the lists `/etc/taskdesk/people.allow` (Linux users the wrapper may run as) and `people.sudo` (users whose chats run without the sandbox), a `security` shim for scripts that expect the macOS Keychain command, and the service drop-in that lets the service read the people's homes.
 2. Per person: `sudo ./scripts/add-person.sh <id> [--name N] [--admin] [--docker]` (`--dry-run` first shows everything). It makes the user (no password, no SSH key), installs Claude Code for it, adds it to `people.allow`, writes its entry in `people.json`, gives it a connector gateway port and starts its gateway (`taskdesk-gateway@td-<id>`). `--sudo` gives that person's agents root; leave it out unless you trust every agent they run. Run install-server.sh with `TASKDESK_MULTIPLAYER=1` again afterwards (and `limits.sh`, when you use it).
@@ -555,7 +557,7 @@ Where the server browser appears to be on the internet (the routing is in "Serve
 
 It backs up `/srv/taskdesk/data`, `/srv/taskdesk/secrets`, `/etc/taskdesk` and `/home`, and where the server has them `/var/lib/headscale` and `/var/lib/taskdesk-mesh` (the Dreamshift network: its devices and keys) and `/var/lib/taskdesk-accounts` (`BACKUP_PATHS` replaces this list), without caches, `node_modules` and worktrees, and keeps `BACKUP_KEEP` (7 daily, 4 weekly, 6 monthly; pruned on Sundays). The backup holds every token and key of the server.
 
-Restore on a new server: `sudo ./scripts/install-server.sh` (and `TASKDESK_MULTIPLAYER=1` plus add-person.sh with the same ids, when it had several people), copy `backup.env` and `restic.pass` to `/etc/taskdesk/`, `sudo systemctl stop taskdesk`, `sudo taskdesk-backup restore latest /` (or `sudo taskdesk-backup restore latest / --include /srv/taskdesk/data` for one folder), then `sudo ./scripts/install-server.sh` again and `doctor-server.sh` restic gives files back with the user ids of the old server, and people added in another order (or on another image) have other ids here, so a restore to `/` gives each restored home the ids of the user of its name on this server and the service's folders those of `taskdesk` (only files that had the folder's old owner change, links are not followed). A home whose user is not here yet is locked to root: add that person, then restore again. A restore to another folder keeps the old ids (a new target folder is made root only); copy from there with care. A server restored before this fix: update, then run the restore to `/` once more. On the Dreamshift network, stop `taskdesk-headscale` and `taskdesk-mesh` before the restore if they already run, and run `sudo ./scripts/server/mesh.sh` after it: devices stay joined when the network's name points at the new server (your own `TASKDESK_MESH_HOST`, or the same IP address moved over). With a new IP address under the default `sslip.io` name, delete `/etc/taskdesk/mesh.conf`, `/var/lib/headscale` and `/var/lib/taskdesk-mesh` before `mesh.sh` and invite the devices again. Headscale's database is not copied while it runs: each backup holds a consistent `sqlite3 .backup` dump of it in `/var/backups/taskdesk/headscale/db.sqlite` (backup.sh installs `sqlite3`, and so does every update once backups are set up; without it the run backs up everything else and fails with a message), and a restore to `/` that brings that dump back (all of it, or with `--include /var/lib/headscale --include /var/backups/taskdesk/headscale`) puts it back as `/var/lib/headscale/db.sqlite` while `taskdesk-headscale` is stopped; a restore of one other folder leaves the network's database alone. By hand: stop `taskdesk-headscale`, copy the dump over `db.sqlite` (owner `headscale`, mode 0600), delete `db.sqlite-wal` and `db.sqlite-shm`, start it again.
+Restore on a new server: `sudo ./scripts/install-server.sh` (and `TASKDESK_MULTIPLAYER=1` plus add-person.sh with the same ids, when it had several people), copy `backup.env` and `restic.pass` to `/etc/taskdesk/`, `sudo systemctl stop taskdesk`, `sudo taskdesk-backup restore latest /` (or `sudo taskdesk-backup restore latest / --include /srv/taskdesk/data` for one folder), then `sudo ./scripts/install-server.sh` again and `doctor-server.sh` restic gives files back with the user ids of the old server, and people added in another order (or on another image) have other ids here, so a restore to `/` gives each restored home the ids of the user of its name on this server and the service's folders those of `taskdesk` (only files that had the folder's old owner change, links are not followed). The service's access lists in each home (from add-person.sh) are written back with the id `taskdesk` has here, and the files the service wrote there go to `taskdesk` (with `getfacl`/`setfacl` from the `acl` package; without them the restore says so). A home whose user is not here yet is locked to root: add that person, then restore again. A restore to another folder keeps the old ids (a new target folder is made root only); copy from there with care. A server restored before this fix: update, then run the restore to `/` once more. On the Dreamshift network, stop `taskdesk-headscale` and `taskdesk-mesh` before the restore if they already run, and run `sudo ./scripts/server/mesh.sh` after it: devices stay joined when the network's name points at the new server (your own `TASKDESK_MESH_HOST`, or the same IP address moved over). With a new IP address under the default `sslip.io` name, delete `/etc/taskdesk/mesh.conf`, `/var/lib/headscale` and `/var/lib/taskdesk-mesh` before `mesh.sh` and invite the devices again. Headscale's database is not copied while it runs: each backup holds a consistent `sqlite3 .backup` dump of it in `/var/backups/taskdesk/headscale/db.sqlite` (backup.sh installs `sqlite3`, and so does every update once backups are set up; without it the run backs up everything else and fails with a message), and a restore to `/` that brings that dump back (all of it, or with `--include /var/lib/headscale --include /var/backups/taskdesk/headscale`) puts it back as `/var/lib/headscale/db.sqlite` while `taskdesk-headscale` is stopped; a restore of one other folder leaves the network's database alone. By hand: stop `taskdesk-headscale`, copy the dump over `db.sqlite` (owner `headscale`, mode 0600), delete `db.sqlite-wal` and `db.sqlite-shm`, start it again.
 
 ### Local speech to text on an existing server
 

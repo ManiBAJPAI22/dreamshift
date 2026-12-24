@@ -38,10 +38,13 @@ object Cards {
         for (e in events.asReversed()) {
             if (e.hidden != null) continue
             if (movesOn(e)) return null
-            if (e.kind == "done") return if (e.chosen == null && e.chosenMany.isNullOrEmpty()) e else null
+            if (e.kind == "done") return if (e.chosen == null && e.chosenMany.isNullOrEmpty() && e.closed == null) e else null
         }
         return null
     }
+
+    private fun closesCard(e: ChatEvent): Boolean =
+        e.kind == "user" && e.hidden == null && e.explain != true && e.by == "person" && e.voice?.state != "empty"
 
     private fun voiceOnItsWay(e: ChatEvent): Boolean =
         e.kind == "user" && e.hidden == null && e.explain != true && e.by != "system" && e.by != "orchestrator" && e.voice?.state == "pending"
@@ -52,16 +55,71 @@ object Cards {
         return (0 until maxOf(last, 0)).map { events[it] }.filter { askIsOpen(it) && it.proposal == null }.map { it.id }.toSet()
     }
 
+    /** Open bug-report offer cards (`proposal.kind == "bug"`) superseded by a later `done` card or by a person's direct
+     *  message while no plain question card consumed that message (web/dock.ts `supersededBugOffers`). */
+    fun supersededBugOffers(events: List<ChatEvent>): Set<String> {
+        val out = mutableSetOf<String>()
+        var waitingPlain = mutableListOf<ChatEvent>()
+        val openBugs = mutableListOf<String>()
+        for (e in events) {
+            if (e.hidden != null) continue
+            when {
+                e.kind == "ask" -> {
+                    val plainTakesReply =
+                        e.proposal == null &&
+                            e.closed == null &&
+                            e.byOrchestrator != true &&
+                            e.watch?.done == null &&
+                            e.approval?.done == null &&
+                            e.deciding != true &&
+                            !(e.answered == true && !e.commands.isNullOrEmpty() && e.options.isNullOrEmpty())
+                    if (plainTakesReply) waitingPlain += e
+                    else if (e.proposal?.kind == "bug" && askIsOpen(e)) openBugs += e.id
+                }
+                e.kind == "activity" && e.act == "remind" -> waitingPlain.removeAll { it.answered == true }
+                e.kind == "done" -> {
+                    out += openBugs
+                    openBugs.clear()
+                    waitingPlain.clear()
+                }
+                closesCard(e) || voiceOnItsWay(e) -> {
+                    if (waitingPlain.isNotEmpty()) {
+                        waitingPlain = waitingPlain.filter { e.asks == true && sideQuestion(it, e.text.orEmpty()) }.toMutableList()
+                    } else if (openBugs.isNotEmpty()) {
+                        out += openBugs
+                        openBugs.clear()
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** Open question cards and superseded bug-report offer cards closed by a person's message or done card below them. */
+    fun answeredBelow(events: List<ChatEvent>): Set<String> {
+        val last = events.indexOfLast(::closesCard)
+        // A reply answers the newest open question card above it: older open ones (a Mac-waiting card beside a newer
+        // ask) stay open. Already answered cards stay in the running, so the service's later `answered` patch does not
+        // shift it.
+        val answered = events.take(maxOf(last, 0)).lastOrNull { it.hidden == null && it.kind == "ask" && it.proposal == null }?.id
+        return setOfNotNull(answered) + voiceAnswered(events) + supersededBugOffers(events)
+    }
+
     /** The replies of a Bot takeover card's two buttons (server routes/tasks.ts answerProposal, web/takeover.ts). */
     const val TAKEOVER_YES = "takeover-yes"
     const val TAKEOVER_NO = "takeover-no"
 
     /**
      * Whether a card with this proposal shows to `me` (web/takeover.ts `proposalShown`, the cases of
-     * web/takeover.cases.json): a Bot takeover offer only for the person it is offered to (`me` null: single-user, no
-     * person, never); every other proposal and a plain question for everyone.
+     * web/takeover.cases.json): a Bot takeover offer only for the person it is offered to, a teammate's message held for
+     * the owner's OK (kind "teammate") only for the owner (`me` null: single-user, no person, never); every other
+     * proposal and a plain question for everyone.
      */
-    fun proposalShown(p: Proposal?, me: String?): Boolean = p?.kind != "takeover" || (me != null && p.to == me)
+    fun proposalShown(p: Proposal?, me: String?): Boolean = (p?.kind != "takeover" && p?.kind != "teammate") || (me != null && p.to == me)
+
+    /** The replies of a teammate's held message's two buttons (server teammatemsg.ts, web/takeover.ts). */
+    const val TEAMMATE_ALLOW = "teammate-allow"
+    const val TEAMMATE_DECLINE = "teammate-decline"
 
     /**
      * A handover offered to `me` that waits for their answer (web/takeover.ts `offeredToMe`, the `offered` cases of
@@ -75,8 +133,11 @@ object Cards {
      *  (null on a single-user Dreamshift): a takeover offer for someone else is never this person's card. */
     fun dockOf(events: List<ChatEvent>, live: Boolean, me: String? = null): Dock {
         if (!live) return Dock(proposal = events.lastOrNull { askIsOpen(it) && it.proposal?.kind == "takeover" && me != null && proposalShown(it.proposal, me) })
-        val byVoice = voiceAnswered(events)
-        val open = events.filter { askIsOpen(it) && it.id !in byVoice }
+        val closedBelow = answeredBelow(events)
+        val open = events.filter { askIsOpen(it) && it.id !in closedBelow }
+        // A teammate's message that waits for my OK comes first, the oldest first: before the agent's own question,
+        // which it may answer (web/dock.ts dockOf).
+        open.firstOrNull { it.proposal?.kind == "teammate" && proposalShown(it.proposal, me) }?.let { return Dock(proposal = it) }
         open.lastOrNull { it.proposal == null }?.let { return Dock(ask = it) }
         Stacks.openStack(events)?.let { return Dock(stack = it) }
         open.lastOrNull { it.proposal != null && proposalShown(it.proposal, me) }?.let { return Dock(proposal = it) }
@@ -89,6 +150,8 @@ object Cards {
     fun proposalResult(p: Proposal?, reply: String): String = when {
         p?.kind == "takeover" && reply == TAKEOVER_YES -> tr("Taken over")
         p?.kind == "takeover" && reply == TAKEOVER_NO -> tr("Said no")
+        p?.kind == "teammate" && reply == TEAMMATE_ALLOW -> tr("Allowed")
+        p?.kind == "teammate" && reply == TEAMMATE_DECLINE -> tr("Declined")
         else -> tr("Sent")
     }
 
@@ -214,7 +277,8 @@ object Cards {
     fun replyArchive(events: List<ChatEvent>, dock: Dock, busy: Boolean, status: String): String? {
         // Whenever the agent is idle and no card is open, whatever the turn ended with (also a question or an error).
         if (busy || status != "input") return null
-        if (dock.card != null || events.any { it.kind == "ask" && it.answered != true && it.closed == null && it.hidden == null }) return null
+        val closedBelow by lazy { answeredBelow(events) }
+        if (dock.card != null || events.any { it.kind == "ask" && it.answered != true && it.closed == null && it.hidden == null && it.id !in closedBelow }) return null
         val last = events.lastOrNull {
             it.hidden == null &&
                 ((it.kind == "user" && it.by != "system" && it.by != "orchestrator") || it.kind in setOf("ask", "done", "assistant"))
@@ -296,6 +360,11 @@ object Cards {
         if (!card.closed.isNullOrEmpty()) return base.copy(answerKey = "No longer needed")
         if (card.approval?.done.let { it != null && it != 0.0 }) return base.copy(answerKey = "Approved")
         if (card.byOrchestrator == true) return base.copy(answerKey = "Answered by Dreamshift")
+        // Its watch saw the step work and answered it (server/cardwatch.ts, #5735).
+        if (card.watch?.done != null) return base.copy(answerKey = "Done by itself")
+        // A proposal keeps the option the person picked (#5734).
+        val chosen = if (card.proposal != null) card.chosen?.let { card.options.orEmpty().getOrNull(it)?.label?.takeIf { l -> l.isNotEmpty() } } else null
+        if (chosen != null) return base.copy(answer = chosen)
         if (answer == null) return base
         val opts = card.options.orEmpty()
         val labels = answer.picked.mapNotNull { opts.getOrNull(it)?.label?.takeIf { l -> l.isNotEmpty() } }

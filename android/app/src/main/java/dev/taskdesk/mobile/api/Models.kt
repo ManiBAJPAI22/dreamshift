@@ -60,6 +60,8 @@ data class TaskItem(
     val localBrowserPages: List<PreviewRef>? = null,
     /** Legacy key from servers before `localBrowserPages`; kept so older servers still decode. */
     val previews: List<PreviewRef>? = null,
+    /** The newest of Dreamshift's own Settings pages the agent opened for this chat: it opens over the chat once (SettingsAsk.kt). */
+    val settingsAsk: dev.taskdesk.mobile.SettingsAsk.Ask? = null,
     /** Waiting for room (server/placement.ts): neither the server nor the person's computer has room; Start now starts it on the server. */
     val placeWait: PlaceWait? = null,
     /** Where it runs (a GET /api/places id; null: this machine, "mac"). The chat menu's "Runs on" ticks it. */
@@ -90,8 +92,8 @@ data class TaskItem(
     /** All local browser pages of this task, preferring `localBrowserPages` and falling back to legacy `previews`. */
     val effectiveLocalBrowserPages: List<PreviewRef> get() = localBrowserPages ?: previews.orEmpty()
 
-    /** One page of the local browser: a task's file (`/local-browser/…` or legacy `/preview/…`) or a web address, the agent's label, when (ms); `path`: a file's path on the server (server/tools.ts `sourcePath`; older servers leave it out). */
-    @Serializable data class PreviewRef(val url: String = "", val label: String = "", val at: Double = 0.0, val path: String? = null)
+    /** One page of the local browser: a task's file (`/local-browser/…` or legacy `/preview/…`) or a web address, the agent's label, when (ms); `path`: a file's path on the server (server/tools.ts `sourcePath`; older servers leave it out); `byPerson`: the person opened it (a path tapped or clicked in the chat, server/openpath.ts), not the agent, so it is never the agent's new page (`PreviewSeen.unseen`). */
+    @Serializable data class PreviewRef(val url: String = "", val label: String = "", val at: Double = 0.0, val path: String? = null, val byPerson: Boolean = false)
     @Serializable data class PlaceWait(val since: Double = 0.0, val reason: String = "")
     /** One item of a Bot's work list. `status`: backlog | doing | done. */
     @Serializable data class WorkItem(val id: String = "", val title: String = "", val status: String = "backlog", val note: String? = null, val from: String? = null, val url: String? = null, val createdAt: Double = 0.0, val updatedAt: Double = 0.0, val doneAt: Double? = null)
@@ -119,6 +121,8 @@ data class TaskItem(
 
     override val hasWorkflow: Boolean get() = !workflow?.jobs.isNullOrEmpty()
     override val isBot: Boolean get() = bot != null
+    /** A Bot of its own (not a messenger chat): Archive on it is Back to Bots and never ends it (server bots.ts backToBots). */
+    val isStandingBot: Boolean get() = bot != null && channel == null
     override val botTeam: List<String>? get() = bot?.team
     override val botManager: String? get() = bot?.manager
     override val botNotify: String? get() = bot?.notify
@@ -172,6 +176,9 @@ data class TaskItem(
 /** "Dreamshift suggests" (merge, split, move, mac, budget, bug, …): any kind parses; the rest of its fields are read only
  *  where the app needs them. `report`: a bug offer's report id (proposal kind "bug"). */
 /** A card's tickbox: its label and whether it is ticked (the person's own tap, `card-tick`). */
+/** A card's watch (server/cardwatch.ts): when Dreamshift saw the step work and answered the card. */
+@Serializable data class CardWatch(val done: Double? = null)
+
 @Serializable data class CardTick(val label: String = "", val on: Boolean = true, val hint: String? = null)
 
 @Serializable data class Proposal(
@@ -243,8 +250,13 @@ data class ChatEvent(
     /** A tickbox under a card's buttons (a blocked-site card's Report to Dreamshift, server/siteblock.ts). */
     val tick: CardTick? = null,
     val nextSteps: List<NextStep>? = null,
+    /** A done card's next steps are alternatives (report_done `one_of`): no tick boxes, one is started. */
+    val oneOf: Boolean? = null,
     val todos: List<Todo>? = null,
+    /** A done card's picked next step, or a proposal's picked option (its folded line shows it, web/dock.ts foldLine). */
     val chosen: Int? = null,
+    /** Dreamshift watches whether the card's step worked (server/cardwatch.ts): `done` once it saw it work. */
+    val watch: CardWatch? = null,
     val chosenMany: List<Int>? = null,
     @Serializable(with = LossyStringSerializer::class)
     val action: String? = null,
@@ -502,7 +514,11 @@ data class ChatEvent(
     /** v0.6.0 rebrand reveal completion (BrandReveal.kt). */
     val brandRevealed: Boolean? = null,
     /** Admins: the server's automatic switch to the Dreamshift network (server/meshswitch.ts, ServerInfo.meshNotice). */
+    /** This server's own name ("Janik's server", server/servername.ts): the saved server's name in the switcher; null off a server or from an older one. */
+    val hub: String? = null,
     val meshSwitch: MeshSwitchFacts? = null,
+    /** A shared server's one-time notice is still open: teammates read your chats, their messages wait for your OK (server/teammatemsg.ts, ServerInfo.sharedChatsNotice). */
+    val sharedChats: Boolean? = null,
 ) {
     /** `dictation`: speech to text works on the server (whisper.cpp or a cloud key); false: no mic anywhere. `team`:
      *  Settings › Team, a server's admins and the one person of a server for one person (null: an older server). */
@@ -651,9 +667,13 @@ data class ChatEvent(
     val agent: String? = null,
     val label: String = "",
     val hint: String = "",
+    /** One short line for the welcome tour's AI account picker (setup/TourModel.kt). */
+    val short: String? = null,
     val vendor: String? = null,
     val docs: String? = null,
     val installed: Boolean? = null,
+    /** An agent on this machine or one Dreamshift can install; the tour lists only these. */
+    val installable: Boolean? = null,
     val install: String? = null,
     val multi: Boolean = false,
     val account: Boolean? = null,
@@ -783,6 +803,10 @@ data class ChatEvent(
     val taskId: String? = null,
     /** The task an agent does it in. */
     val agentTask: String? = null,
+    /** Waits for (docs/todos.md): the ids of the to-dos it waits for. */
+    val blockedBy: List<String>? = null,
+    /** Let an agent do it once every blocker is done (the server starts its chat). */
+    val agentWhenReady: Boolean? = null,
     val order: Double = 0.0,
     val at: Double = 0.0,
     val updatedAt: Double = 0.0,
@@ -952,6 +976,8 @@ data class ChatEvent(
  *  page then shows only the total. */
 @Serializable data class UsageSummary(
     val days: Int = 7,
+    /** Today as the days are counted (the viewer's zone; servers before 2026-12-21 send none). */
+    val today: String? = null,
     val scope: String = "mine",
     val total: Total = Total(),
     val fees: List<Fee> = emptyList(),

@@ -27,9 +27,6 @@ class CatalogRulesTest {
         val a = CatalogRules.parse(
             """
             {"total":20418,"facets":{"source":{"dreamshift":14,"team":1,"github":9000,"registry":11000},"kind":{"oauth":15210,"key":3100},"category":{"code":1240}},
-             "featured":[{"id":"linear","name":"linear","title":"Linear","about":"Issues","publisher":{"name":"Linear","domain":"linear.app"},
-               "icon":"/connectors/linear.svg","category":"tasks","source":"dreamshift","auth":{"kind":"oauth","keys":[]},"vars":[],
-               "accounts":false,"tools":23,"connected":["linear"],"featured":1}],
              "entries":[{"id":"com.example/maps","name":"maps","title":"Maps","about":"Places","publisher":null,"icon":null,"category":"data",
                "source":"github","stars":870,"auth":{"kind":"key","keys":[{"name":"MAPS_KEY","label":"API key","help":"Account › Keys","url":"https://example.com/keys"}]},
                "vars":[{"name":"REGION","label":"Region","required":true,"default":null}],"accounts":true,"tools":null,"connected":[],
@@ -39,8 +36,6 @@ class CatalogRulesTest {
         )
         assertEquals(20418, a.total)
         assertEquals(9000, a.facets.source["github"])
-        assertEquals("Linear", a.featured.single().title)
-        assertEquals(listOf("linear"), a.featured.single().connected)
         val e = a.entries.single()
         assertNull(e.publisher)
         assertNull(e.tools)
@@ -76,8 +71,6 @@ class CatalogRulesTest {
         assertNull(CatalogRules.sourceNote(gh.copy(source = "team")))
         // The sheet's one note: the entry's own, the source's, then No guarantee.
         assertEquals(listOf("Needs a paid plan", CatalogRules.sourceNote(gh), CatalogRules.noGuarantee()), CatalogRules.notes(gh.copy(note = "Needs a paid plan")))
-        // Featured leaves out what is connected.
-        assertEquals(listOf("a"), CatalogRules.featured(CatalogAnswer(featured = listOf(CatalogItem(id = "a"), CatalogItem(id = "b", connected = listOf("b"))))).map { it.id })
         assertTrue(CatalogRules.noGuarantee().startsWith("No guarantee"))
         // Chips: the facets' keys, known ones in order, then the rest by count; empty ones only while picked.
         val chips = CatalogRules.chips(mapOf("registry" to 5, "dreamshift" to 14, "github" to 0, "more" to 3), CatalogRules.SOURCES, setOf("github"))
@@ -101,6 +94,36 @@ class CatalogRulesTest {
         assertEquals("Own app", CatalogRules.kindLabel("oauth-app"))
     }
 
+    /** Another account (web/connectorBrowse.test.ts, the same cases). */
+    @Test fun anotherAccountNeedsItsOwnName() {
+        val key = CatalogAuth("key", listOf(CatalogKey("API_KEY")))
+        val first = CatalogItem(id = "maps", name = "maps", source = "dreamshift", auth = key, accounts = true)
+        assertFalse(CatalogRules.accountRequired(first))
+        assertTrue(CatalogRules.fields(first).none { it.kind == CatalogRules.Field.Kind.ACCOUNT })
+        val two = first.copy(connected = listOf("maps"))
+        assertTrue(CatalogRules.accountRequired(two))
+        val field = CatalogRules.fields(two).first { it.kind == CatalogRules.Field.Kind.ACCOUNT }
+        assertTrue(field.required)
+        assertEquals(setOf(field.id), CatalogRules.empty(listOf(field), emptyMap()))
+        val google = CatalogItem(id = "google", name = "google", source = "dreamshift", auth = CatalogAuth("account"), accounts = true)
+        // Google and Microsoft follow the same rule: the first account asks only for its address, the second for a name.
+        assertTrue(CatalogRules.fields(google).none { it.kind == CatalogRules.Field.Kind.ACCOUNT })
+        assertTrue(CatalogRules.fields(google).any { it.kind == CatalogRules.Field.Kind.EMAIL })
+        assertTrue(CatalogRules.fields(google.copy(connected = listOf("google"))).first { it.kind == CatalogRules.Field.Kind.ACCOUNT }.required)
+        // Connect's 400 names the accounts a pasted address has already: the form asks for the name.
+        val pasted = CatalogItem(id = "https://docs.example.com/mcp", name = "docs", source = "url", auth = CatalogAuth("oauth"))
+        val m = dev.taskdesk.mobile.api.ConnectMissing(account = listOf("docs-a"))
+        val asked = CatalogRules.fields(pasted, m).first { it.kind == CatalogRules.Field.Kind.ACCOUNT }
+        assertTrue(asked.required)
+        assertTrue(asked.id in CatalogRules.missingIds(m))
+        assertEquals(listOf("docs-a"), kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(dev.taskdesk.mobile.api.ConnectMissing.serializer(), """{"keys":[],"vars":[],"account":["docs-a"]}""").account)
+        assertFalse(CatalogRules.accountRequired(two.copy(accounts = false)))
+        assertEquals("big-client", CatalogRules.accountName(" Big Client "))
+        assertEquals("acme-gmbh", CatalogRules.accountName("Acme_GmbH!"))
+        assertEquals("", CatalogRules.accountName("ü"))
+        assertEquals("big-client", dev.taskdesk.mobile.api.ConnectRequest(id = "maps", account = "Big Client").body()["account"])
+    }
+
     @Test fun oneTapOnlyForWhatIsSetUpHereAndAsksForNothing() {
         val built = CatalogItem(id = "linear", source = "dreamshift", auth = CatalogAuth("oauth"))
         assertTrue(CatalogRules.oneClick(built))
@@ -110,7 +133,9 @@ class CatalogRulesTest {
         assertFalse(CatalogRules.oneClick(built.copy(source = "registry")))
         assertFalse(CatalogRules.oneClick(built.copy(source = "url")))
         assertFalse(CatalogRules.oneClick(built.copy(auth = CatalogAuth("key", listOf(CatalogKey("K"))))))
-        assertFalse(CatalogRules.oneClick(built.copy(accounts = true)))
+        // A first connector keeps the service's name; another account of a connected one needs its own name first.
+        assertTrue(CatalogRules.oneClick(built.copy(accounts = true)))
+        assertFalse(CatalogRules.oneClick(built.copy(accounts = true, connected = listOf("linear"))))
         assertFalse(CatalogRules.oneClick(built.copy(vars = listOf(CatalogVar("V", required = true)))))
         assertTrue(CatalogRules.oneClick(built.copy(vars = listOf(CatalogVar("V", required = true, default = "eu")))))
         // On a shared server what is not set up here starts at "Asks you".
@@ -146,7 +171,7 @@ class CatalogRulesTest {
 
     @Test fun theFormComesFromAuthAndVarsOnly() {
         val e = CatalogItem(
-            id = "com.example/maps", title = "Maps", accounts = true,
+            id = "com.example/maps", title = "Maps", accounts = true, connected = listOf("maps"),
             auth = CatalogAuth("key", listOf(CatalogKey("MAPS_KEY", "API key", "Account › Keys", "https://example.com/keys"))),
             vars = listOf(CatalogVar("REGION", "Region", required = true, default = "eu"), CatalogVar("TEAM", null)),
         )
@@ -159,8 +184,8 @@ class CatalogRulesTest {
         assertEquals("API key", CatalogRules.fields(CatalogItem(id = "k", auth = CatalogAuth("key", listOf(CatalogKey("K", help = "Paste it here"))))).single().label)
         assertEquals("API key", CatalogRules.fields(CatalogItem(id = "k", auth = CatalogAuth("key", listOf(CatalogKey("SECRET_TOKEN"))))).single().label)
         assertEquals("TEAM", f[3].label)
-        // A required var with a default counts as filled; the key does not.
-        assertEquals(setOf("KEY:MAPS_KEY"), CatalogRules.empty(f, emptyMap()))
+        // A required var with a default counts as filled; the key does not, nor another account's name.
+        assertEquals(setOf("ACCOUNT:account", "KEY:MAPS_KEY"), CatalogRules.empty(f, emptyMap()))
         // An OAuth app asks for its client id and secret; a 400 adds what the entry did not name (a pasted address).
         val app = CatalogRules.fields(CatalogItem(id = "a", auth = CatalogAuth("oauth-app")), ConnectMissing(keys = listOf("TOKEN"), vars = listOf("HOST")))
         assertEquals(listOf("KEY:TOKEN", "VAR:HOST", "CLIENT_ID:clientId", "CLIENT_SECRET:clientSecret"), app.map { it.id })
@@ -200,7 +225,7 @@ class CatalogRulesTest {
 
     @Test fun demoAnswersTheCatalogAndConnect() {
         val first = CatalogRules.parse(Demo.handle("/api/connectors/catalog", "GET", null))
-        assertTrue(first.featured.isNotEmpty())
+        assertEquals("connected first, then the popularity order", "linear", first.entries.first().id)
         assertTrue(first.entries.none { it.source == "registry" })
         assertTrue(first.facets.source.getValue("registry") > 0)
         val searched = CatalogRules.parse(Demo.handle("/api/connectors/catalog?q=relay", "GET", null))

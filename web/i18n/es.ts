@@ -8,6 +8,10 @@ export const ES_CORE: Record<string, string> = {
   // Account menu and footer
   "Settings": "Ajustes",
   "Usage": "Uso",
+  "Use Dreamshift with a server": "Usar Dreamshift con un servidor",
+  "We highly recommend using Dreamshift with a server": "Te recomendamos encarecidamente usar Dreamshift con un servidor",
+  "Your agents keep working when this computer sleeps or is off, and every device you own reaches them.": "Tus agentes siguen trabajando aunque este ordenador esté suspendido o apagado, y todos tus dispositivos los alcanzan.",
+  "Set up a server": "Configurar un servidor",
   "Shortcuts": "Atajos",
   "Language": "Idioma",
   "Help": "Ayuda",

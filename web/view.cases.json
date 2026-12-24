@@ -38,6 +38,11 @@
     { "name": "Bot: a question card", "task": { "status": "input", "busy": false, "pending": "ask", "asking": true, "workflow": true, "bot": true }, "view": "input" },
     { "name": "Bot: a done card", "task": { "status": "input", "busy": false, "pending": "done", "workflow": true, "bot": true }, "view": "input" },
     { "name": "Bot: a reply to read", "task": { "status": "input", "busy": false, "pending": "reply", "workflow": true, "bot": true }, "view": "input" },
-    { "name": "Bot: hidden until later", "task": { "status": "input", "busy": false, "pending": null, "workflow": true, "bot": true, "remindIn": 600 }, "view": "reminders" }
+    { "name": "Bot: hidden until later", "task": { "status": "input", "busy": false, "pending": null, "workflow": true, "bot": true, "remindIn": 600 }, "view": "reminders" },
+    { "name": "Bot without routines (woken by a scan or a message): back in Bots after Archive", "task": { "status": "input", "busy": false, "pending": null, "bot": true }, "view": "bots" },
+    { "name": "Bot without routines: a reply to read", "task": { "status": "input", "busy": false, "pending": "reply", "bot": true }, "view": "input" },
+    { "name": "Bot without routines: a done card (a scan report)", "task": { "status": "input", "busy": false, "pending": "done", "bot": true }, "view": "input" },
+    { "name": "Bot without routines: at work", "task": { "status": "working", "busy": true, "pending": null, "bot": true }, "view": "working" },
+    { "name": "Bot without routines: ended (End Bot)", "task": { "status": "archived", "busy": false, "pending": null, "bot": true }, "view": "archived" }
   ]
 }

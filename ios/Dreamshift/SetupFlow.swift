@@ -48,8 +48,6 @@ enum SetupFlow {
         var app: Bool
         /// The app is on a Dreamshift server: the server phase is done.
         var onServer: Bool
-        /// "Only on this computer" exists (never on a phone).
-        var canLocal: Bool
         /// The computer-use question shows (never on a phone).
         var computer: Bool
         /// The macOS permissions screen can follow (never on a phone).
@@ -62,7 +60,7 @@ enum SetupFlow {
 
     /// The person's answers. Each screen's forward sets its own answer.
     struct Answers: Codable, Equatable {
-        /// S1: "rent", "existing" or "local".
+        /// S1: "rent" or "existing".
         var `where`: String?
         /// S2b: "install" or "invite".
         var ownServer: String?
@@ -126,7 +124,6 @@ enum SetupFlow {
         ScreenDef(id: .whereTo, code: "S1", phase: .server, title: "Your agents need a computer that never sleeps", primary: "Continue", shown: serverShown, next: [ // i18n-ignore: a key of tr
             Edge(to: .host, when: { _, a in (a.`where` ?? "rent") == "rent" }),
             Edge(to: .ownServer, when: { _, a in a.`where` == "existing" }),
-            Edge(to: .practice, when: { c, a in a.`where` == "local" && c.canLocal }),
         ]),
         ScreenDef(id: .ownServer, code: "S2b", phase: .server, title: "Is Dreamshift already on your server?", primary: "Continue", shown: serverShown, next: [ // i18n-ignore: a key of tr
             Edge(to: .command, when: { _, a in (a.ownServer ?? "install") == "install" }),
@@ -154,7 +151,7 @@ enum SetupFlow {
         ScreenDef(id: .command, code: "S8", phase: .server, title: "Run one command on your server", primary: "I ran the command", shown: serverShown, next: [ // i18n-ignore: a key of tr
             Edge(to: .progress),
         ]),
-        ScreenDef(id: .agent, code: "S9", phase: .server, title: "Let your coding agent set it up", primary: "I started my agent", shown: serverShown, next: [ // i18n-ignore: a key of tr
+        ScreenDef(id: .agent, code: "S9", phase: .server, title: "Let your AI agent set it up", primary: "I started my agent", shown: serverShown, next: [ // i18n-ignore: a key of tr
             Edge(to: .progress),
         ]),
         ScreenDef(id: .progress, code: "S5", phase: .server, title: "Setting up your server", primary: "Connect to my server", shown: serverShown, next: [ // i18n-ignore: a key of tr
@@ -204,9 +201,9 @@ enum SetupFlow {
     ]
 
     /// The phone apps before they have a server: the server phase as in the desktop app, nothing of a computer.
-    static let phone = Ctx(app: true, onServer: false, canLocal: false, computer: false, mac: false, bring: false, keys: false)
+    static let phone = Ctx(app: true, onServer: false, computer: false, mac: false, bring: false, keys: false)
     /// The phone apps after they joined their server (the tour P1…P7).
-    static let phoneOnServer = Ctx(app: true, onServer: true, canLocal: false, computer: false, mac: false, bring: false, keys: false)
+    static let phoneOnServer = Ctx(app: true, onServer: true, computer: false, mac: false, bring: false, keys: false)
 
     /// The hosting companies Dreamshift rents a server at with the person's API key (electron/cloudcreate.cjs), S2's list.
     static let rent = ["hetzner", "digitalocean", "vultr", "linode"]
@@ -289,6 +286,22 @@ enum SetupFlow {
         return Flow(at: to, history: history, answers: f.answers)
     }
 
+    /// Back to a screen behind a commit (S5's Try again after a failed rent, back to S4): Back there works as it did
+    /// before the commit, along the screens these answers lead through to it (S1 › S2 › S3 › S4). When they do not lead
+    /// there, the history starts empty (as `jump` with commit). The same as web/setupflow.ts `retrace`.
+    static func retrace(_ f: Flow, _ c: Ctx, to: ScreenId) -> Flow {
+        var history: [ScreenId] = []
+        var at = begin(c, answers: f.answers).at
+        var n = 0
+        while let s = at, s != to, n <= screens.count {
+            guard let e = edgeOf(s, c, f.answers), !e.commit, !e.connect else { break }
+            history.append(s)
+            at = firstShown(e.to, c, f.answers)
+            n += 1
+        }
+        return Flow(at: to, history: at == to ? history : [], answers: f.answers)
+    }
+
     /// Back: exactly the screen shown before, with every answer kept.
     static func back(_ f: Flow) -> Flow {
         guard let last = f.history.last else { return f }
@@ -319,7 +332,6 @@ enum SetupFlow {
     /// The phases the bar shows, in order: the server phase where the app sets a server up, Extras only when one of
     /// its screens applies.
     static func phasesOf(_ c: Ctx, _ a: Answers) -> [Phase] {
-        let onlyHere = !c.onServer && a.`where` == "local"
         var probe = a
         probe.computerUse = a.computerUse ?? true
         return phases.filter { p in
@@ -328,7 +340,7 @@ enum SetupFlow {
             case .extras: return screens.contains { $0.phase == .extras && isShown($0.id, c, probe) }
             default: return true
             }
-        }.map { p in p.id == .server && onlyHere ? Phase(id: p.id, label: "This computer") : p } // i18n-ignore: a key of tr
+        }
     }
 
     enum PhaseState: String { case done, now, todo }
@@ -432,7 +444,9 @@ struct SetupPhaseBar: View {
 
     var body: some View {
         let list = SetupFlow.phaseStates(flow, ctx)
+        // Centered on the screen like the web's phase bar (web/SetupShell.tsx): the same room on both sides.
         HStack(spacing: 6) {
+            Spacer(minLength: 0)
             ForEach(Array(list.enumerated()), id: \.element.id) { idx, p in
                 if idx > 0 {
                     Rectangle()
@@ -530,13 +544,15 @@ struct SetupDataFlow: View {
                     .overlay(alignment: .topTrailing) {
                         Dot(tone: .ok, size: .sm).offset(x: 2, y: -2)
                     }
+                    // Two lines like the other nodes: on one line "Your server" was cut off on an iPhone ("Your s…").
                     Text(tr("Your server"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
                         .minimumScaleFactor(0.8)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 9)
                 .background(Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
@@ -593,9 +609,16 @@ struct SetupDataFlow: View {
                 .frame(maxHeight: .infinity)
             }
             .frame(height: 8)
-            HStack(spacing: 3) {
+            // The lock above the label. A one-word label stays on one line and shrinks a little when needed (two lines
+            // broke it inside the word: "encrypt-ed"); a longer one wraps between its words ("prompts / uniquement").
+            // Beside the lock on one line it was cut ("verschlüs…", "prompts uniquem…").
+            VStack(spacing: 2) {
                 if locked { Image(systemName: "lock.fill").iconSize(.small) }
-                Text(label).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+                Text(label)
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(label.contains(" ") ? 2 : 1)
+                    .minimumScaleFactor(0.6)
             }
             .foregroundStyle(Palette.inkFaint)
         }
@@ -670,6 +693,8 @@ struct SetupChoiceRow: View {
     var systemImage: String? = nil
     var monogram: String? = nil
     var tint: Color? = nil
+    /// A provider's logo (ProviderLogo's key: the kind, or an agent's id) instead of an icon.
+    var logoKey: String? = nil
     /// Several may be picked (a tick box instead of a radio).
     var multi = false
     let action: () -> Void
@@ -683,6 +708,10 @@ struct SetupChoiceRow: View {
                         .foregroundStyle(selected ? Palette.ink : Palette.inkMuted)
                         .frame(width: 34, height: 34)
                         .background(selected ? Palette.ink.opacity(0.08) : Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else if let logoKey {
+                    ProviderLogo(key: logoKey, size: 20)
+                        .frame(width: 34, height: 34)
+                        .background(Palette.surfaceHover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 } else if let monogram {
                     let c = tint ?? Palette.ink
                     Text(monogram)

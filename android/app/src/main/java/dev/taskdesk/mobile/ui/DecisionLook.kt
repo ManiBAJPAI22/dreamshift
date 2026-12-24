@@ -1,6 +1,16 @@
 package dev.taskdesk.mobile.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.Layout
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -141,25 +151,86 @@ fun rowInk(first: Boolean, faint: Boolean = false): Color {
     return if (first) p.onInk.copy(alpha = if (faint) 0.72f else 1f) else if (faint) p.inkMuted else p.ink
 }
 
-/** The centred foot of a single card: the card's own buttons first (`lead`: a done card's Start and Archive), then
- *  Question or instructions (points the reply box at the card; "Write your answer" when the card only wants text) and
- *  Skip. Framed while the reply box writes to this card. */
-@OptIn(ExperimentalLayoutApi::class)
+/** The foot of every card (docs/cards.md "Card buttons"): a line, then the buttons two by two across the card's width
+ *  (CardFootRow). `lead` puts the card's own actions first (the done card's Start and Archive); Question or
+ *  instructions and Skip follow. */
 @Composable
-fun CardFoot(onInstructions: (() -> Unit)?, onSkip: (() -> Unit)?, answer: Boolean = false, here: Boolean = false, lead: (@Composable () -> Unit)? = null) {
+fun CardFoot(onInstructions: (() -> Unit)?, onSkip: (() -> Unit)?, answer: Boolean = false, here: Boolean = false, line: Boolean = true, lead: (@Composable () -> Unit)? = null) {
     if (onInstructions == null && onSkip == null && lead == null) return
-    val p = LocalPalette.current
     Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        RowLine()
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (line) RowLine()
+        CardFootRow {
             lead?.invoke()
-            if (onInstructions != null) OutlinedButton(
-                onClick = onInstructions,
-                modifier = if (here) Modifier.border(1.dp, p.ink, RoundedCornerShape(50)) else Modifier,
-            ) {
-                Text(if (answer) tr("Write your answer") else tr("Question or instructions"))
+            if (onInstructions != null) CardButton(if (answer) tr("Write your answer") else tr("Question or instructions"), onInstructions, picked = here)
+            if (onSkip != null) CardButton(tr("Skip"), onSkip)
+        }
+    }
+}
+
+/** A card foot button, Material 3: `primary` is the card's one filled `Button`, every other one an `OutlinedButton`;
+ *  an icon sits at the start in the standard 18 dp with the standard spacing. `picked`: the reply box writes to it
+ *  (a 2 dp ink outline). */
+@Composable
+fun CardButton(text: String, onClick: () -> Unit, primary: Boolean = false, icon: ImageVector? = null, enabled: Boolean = true, picked: Boolean = false) {
+    val p = LocalPalette.current
+    val padding = if (icon != null) ButtonDefaults.ButtonWithIconContentPadding else ButtonDefaults.ContentPadding
+    val label: @Composable RowScope.() -> Unit = {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+        }
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    if (primary) Button(onClick = onClick, enabled = enabled, contentPadding = padding, content = label)
+    else OutlinedButton(
+        onClick = onClick, enabled = enabled, contentPadding = padding,
+        border = if (picked) BorderStroke(2.dp, p.ink) else ButtonDefaults.outlinedButtonBorder(enabled),
+        content = label,
+    )
+}
+
+/** A reminder on a card (a bell and when): Material 3's `AssistChip`, in the card's content above the foot. */
+@Composable
+fun CardRemindChip(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    AssistChip( // design-lint: allow the card reminder is Material 3's own chip on purpose (docs/cards.md "Card buttons")
+        onClick = onClick, enabled = enabled,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(androidx.compose.material.icons.Icons.Outlined.Notifications, null, Modifier.size(AssistChipDefaults.IconSize)) },
+    )
+}
+
+/** The buttons of a card foot, two by two like the iPhone's (docs/cards.md "Card buttons"): a pair shares a row when
+ *  both fit side by side (the same width when each fits in half, else each its own width and the rest shared), else
+ *  each takes the row; a lone last button spans the row (Start · Archive, then Question or instructions). */
+@Composable
+fun CardFootRow(content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { items, c ->
+        val gap = 8.dp.roundToPx()
+        val width = c.maxWidth
+        val ideal = items.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val rows = mutableListOf<List<Pair<Int, Int>>>() // (index, width)
+        var i = 0
+        while (i < items.size) {
+            if (i + 1 < items.size && ideal[i] + ideal[i + 1] + gap <= width) {
+                val half = (width - gap) / 2
+                val w0 = if (maxOf(ideal[i], ideal[i + 1]) <= half) half else ideal[i] + (width - gap - ideal[i] - ideal[i + 1]) / 2
+                rows += listOf(i to w0, i + 1 to width - gap - w0)
+                i += 2
+            } else {
+                rows += listOf(i to width)
+                i += 1
             }
-            if (onSkip != null) OutlinedButton(onClick = onSkip) { Text(tr("Skip")) }
+        }
+        val placed = rows.map { row -> row.map { (idx, w) -> items[idx].measure(Constraints.fixedWidth(w)) } }
+        val heights = placed.map { r -> r.maxOf { it.height } }
+        val total = heights.sum() + gap * (heights.size - 1).coerceAtLeast(0)
+        layout(width, total) {
+            var y = 0
+            placed.forEachIndexed { r, row ->
+                var x = 0
+                row.forEach { pl -> pl.placeRelative(x, y + (heights[r] - pl.height) / 2); x += pl.width + gap }
+                y += heights[r] + gap
+            }
         }
     }
 }

@@ -41,7 +41,7 @@ export function openDoneOf(events: ChatEvent[]): DoneEv | null {
     const e = events[i];
     if (e.hidden) continue;
     if (movesOn(e)) return null;
-    if (e.kind === 'done') return e.chosen === undefined && !e.chosenMany?.length ? e : null;
+    if (e.kind === 'done') return e.chosen === undefined && !e.chosenMany?.length && !e.closed ? e : null;
   }
   return null;
 }
@@ -50,22 +50,71 @@ export function openDoneOf(events: ChatEvent[]): DoneEv | null {
  *  question the agent only answers or a voice message whose transcript is not ready yet). The card goes off the screen at once, before
  *  the service's copy says `answered`. Not an Explain, not Dreamshift's or an agent's messages, not a voice message in
  *  which nothing was said (the service gives it to nobody). */
-const closesCard = (e: ChatEvent): boolean => e.kind === 'user' && !e.hidden && !e.explain && e.by === 'person' && e.voice?.state !== 'empty';
+const closesCard = (e: ChatEvent): e is Ev<'user'> => e.kind === 'user' && !e.hidden && !e.explain && e.by === 'person' && e.voice?.state !== 'empty';
 
-/** The open question cards a person's message below them answers: every one before the newest such message. */
+/** Open bug-report offer cards (`proposal.kind === 'bug'`) superseded by a later `done` card or by a person's direct
+ *  message while no plain question card consumed that message, mapped to their close reason. */
+export function supersededBugOffers(events: readonly ChatEvent[]): Map<string, 'No longer needed.' | 'Closed with the done report.'> {
+  const out = new Map<string, 'No longer needed.' | 'Closed with the done report.'>();
+  let waitingPlain: AskEv[] = [];
+  let openBugs: string[] = [];
+  for (const e of events) {
+    if (e.hidden) continue;
+    if (e.kind === 'ask') {
+      const plainTakesReply =
+        !e.proposal &&
+        !e.closed &&
+        !e.byOrchestrator &&
+        !e.watch?.done &&
+        !e.approval?.done &&
+        !(e as { deciding?: boolean }).deciding &&
+        !(e as { macJob?: boolean }).macJob &&
+        !(e as { signIn?: unknown }).signIn &&
+        !(e.answered && e.commands.length > 0 && e.options.length === 0);
+      if (plainTakesReply) waitingPlain.push(e);
+      else if (e.proposal?.kind === 'bug' && askIsOpen(e)) openBugs.push(e.id);
+    } else if (e.kind === 'activity' && e.act === 'remind') {
+      waitingPlain = waitingPlain.filter((a) => !a.answered);
+    } else if (e.kind === 'done') {
+      for (const id of openBugs) out.set(id, 'Closed with the done report.');
+      openBugs = [];
+      waitingPlain = [];
+    } else if (closesCard(e)) {
+      if (waitingPlain.length) {
+        waitingPlain = waitingPlain.filter((a) => !!e.asks && sideQuestion(a, e.text));
+      } else {
+        for (const id of openBugs) out.set(id, 'No longer needed.');
+        openBugs = [];
+      }
+    }
+  }
+  return out;
+}
+
+/** The open question cards (and superseded bug-report offer cards) a person's message or done card below them closes. */
 // Once per events list (web/evcache.ts): the chat, its dock and the app shell ask for the same list. The web's lists never
 // change in place; the server, whose events are patched in place, uses neither.
 export const answeredBelow = perList(answeredWalk);
 function answeredWalk(events: ChatEvent[]): Set<string> {
   const out = new Set<string>();
   const last = events.findLastIndex(closesCard);
-  for (let i = 0; i < last; i++) if (isOpenAsk(events[i]) && !(events[i] as AskEv).proposal) out.add(events[i].id);
+  // A reply answers the newest open question card above it: older open ones (a Mac-waiting card beside a newer ask)
+  // stay open. Already answered cards stay in the running, so the service's later `answered` patch does not shift it.
+  for (let i = last - 1; i >= 0; i--) {
+    const e = events[i];
+    if (!e.hidden && e.kind === 'ask' && !(e as AskEv).proposal) {
+      out.add(e.id);
+      break;
+    }
+  }
+  for (const id of supersededBugOffers(events).keys()) out.add(id);
   return out;
 }
 
 /** The open cards. `live`: the task is not archived (an archived task has none, but a takeover card offered to me:
  *  its owner may archive it after the offer, and it is my only way to take it). `me`: the viewer (null: single-user);
- *  a task takeover card shows only to the person it is offered to (takeover.ts). */
+ *  a task takeover card shows only to the person it is offered to, a teammate's held message only to the owner, first
+ *  of all, the oldest first (takeover.ts). The same order on the iPhone (ChatModel) and Android (Dock.kt). */
 export const dockOf = perList(dockWalk, (live: boolean, me: string | null = null) => `${live}|${me ?? ''}`);
 function dockWalk(events: ChatEvent[], live: boolean, me: string | null = null): Dock {
   if (!live) {
@@ -74,6 +123,10 @@ function dockWalk(events: ChatEvent[], live: boolean, me: string | null = null):
   }
   const byMsg = answeredBelow(events);
   const open = events.filter((e): e is AskEv => isOpenAsk(e) && !byMsg.has(e.id) && proposalShown(e.proposal, me));
+  // A teammate's message waits for my OK (takeover.ts proposalShown: mine alone): before the agent's own question, which
+  // it may answer.
+  const held = open.find((a) => a.proposal?.kind === 'teammate');
+  if (held) return { asks: [], proposal: held, done: null };
   const asks = open.filter((a) => !a.proposal);
   if (asks.length) return { asks: asks.slice(-1), proposal: null, done: null };
   const stack = openStackOf(events);
@@ -182,6 +235,11 @@ export function foldLine(card: AskEv | DoneEv, answer?: { picked?: number[]; not
   if (card.closed) return { ...base, answerKey: 'No longer needed' };
   if (card.approval?.done) return { ...base, answerKey: 'Approved' };
   if (card.byOrchestrator) return { ...base, answerKey: 'Answered by Dreamshift' };
+  // Its watch saw the step work and answered it (server/cardwatch.ts, #5735).
+  if (card.watch?.done) return { ...base, answerKey: 'Done by itself' };
+  // A proposal keeps the option the person picked (#5734).
+  const chosen = card.proposal && card.chosen !== undefined ? card.options[card.chosen]?.label : undefined;
+  if (chosen) return { ...base, answer: chosen };
   if (!answer) return base;
   const labels = (answer.picked ?? []).map((i) => card.options[i]?.label).filter((l): l is string => !!l);
   if (labels.length) return { ...base, answer: withNote(labels, answer.note) };

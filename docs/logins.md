@@ -48,7 +48,7 @@ Everything outside these vaults cannot be reached (service accounts cannot read 
 4. The fill: Dreamshift's own CDP client attaches to the tab, makes an isolated world in its main frame and calls one
    function there with the values as its argument. The function checks `location` again (a navigation since the
    server's check gets nothing), fills username + password, or the one-time code when the page shows a 2FA field
-   (also one box per digit), or only the username on a first step, fires input/change events and sends the form. The
+   (also one box per digit, even when only the first box says it is a code), or only the username on a first step, fires input/change events and sends the form. The
    isolated world keeps the function from the page's own scripts, not from the agent: an agent with DevTools on the
    same tab sees the world's context and could use it. The form is sent only when it goes to https on the tab's site
    (the button's `formaction`, else the form's `action`: the tab's host, the item's hosts or the same registrable
@@ -64,7 +64,8 @@ Everything outside these vaults cannot be reached (service accounts cannot read 
    (`location.ancestorOrigins`) is still https on the exact host the server checked. Such a frame also has to fit the
    item by the same host rule a top page passes (`hostMatch`; on a provider's sign-in tab its own sign-in frames, such as
    idmsa.apple.com, count too), and every frame between it and the top page must be
-   https on the tab's registrable domain (the server computes it), like `card_fill`.
+   https on the tab's registrable domain (the server computes it), like `card_fill`. A child frame on the tab's own
+   host takes the same checks: only the tab's page itself fills by the checked host alone.
    When no frame fills but a refused frame has login fields, the agent hears which host that frame is on instead of
    "open the sign-in form".
 5. Each fill is logged (site, item title, tier, chat; never a value): an activity row in the chat, the grant's list
@@ -184,7 +185,8 @@ through the residential IP, Always, and a Report to Dreamshift tickbox ([hard-si
   secrets (username, password, TOTP secret) stay in the service's memory, for 2 hours (`minutes` per person,
   default 120), for that chat and those sites. A new site or another chat asks again.
 - End now (on the phone, or in the app: Settings › Passwords and keys › Website logins now, ⌫ there, or ⌘K "End
-  now: …"), the end of the time, a change to that item, or a restart forget them. Deny is final for that request. End now in the app works
+  now: …"), the end of the time, a change to that item (its secrets or its websites; an approved card too), removing
+  its vault or setting it to "Never for agents", or a restart forget them. Deny is final for that request. End now in the app works
   without the phone: ending only takes rights away, so the person's own browser or desktop app may do it (never an
   agent: `POST /api/approvals/end` refuses them). The same list exists for protected connectors (Connectors › Account
   access now) and Computer guard grants (Your computer › Computer access now); a computer grant ended in the app
@@ -767,9 +769,12 @@ which the extension in the person's own Chrome does not reach as targets of thei
   isolated world there. Inside each frame the function checks its own address and the top page's
   (`location.ancestorOrigins`, all https, the top on the site, and every frame in between on the site or a processor: a third-party frame on the shop's page never gets the card; a checkout hosted by another company inside the shop opens as its own top page and is approved for its own site) again. Fields by `autocomplete` (cc-name, cc-number,
   cc-exp, cc-exp-month/-year, cc-csc, postal-code, address-line1, address-level2) and then by name/id/placeholder/
-  data attributes (Stripe, Braintree, Adyen, Recurly); a field with any other `autocomplete` (tel, email, one-time-code)
-  never gets card data, and a bare "number" counts only inside a processor's frame. MM/YY or MM/YYYY in one field, month and year as fields or
-  selects. A field that formats its value away or takes only real typing gets the digits typed (`Input.insertText`).
+  data attributes (Stripe, Braintree, Adyen, Recurly); a field with any other `autocomplete` (address-line2,
+  address-level1, tel, email, organization, one-time-code) never gets card data, a bare "number" counts only inside a
+  processor's frame and never next to address words (apartment, suite, unit, line, street, …), and the number and code
+  go only into a text-like input long enough for them. MM/YY or MM/YYYY in one field, month and year as fields or
+  selects. A field that formats its value away or takes only real typing gets the digits typed (`Input.insertText`),
+  after select all and Backspace as real keys, so the text replaces what the field had (never in front of or after it); checked after typing and typed once more after a short pause when it still does not hold the value. The fill turns on focus emulation for its own sessions, so a tab without focus (another tab in front, a busy machine) still takes the typing.
   A billing address block (Stripe's Address Element and the like: `billing name`, a `country` select matched by code or
   name, an address search combobox) is filled the same way; address, ZIP, city and name that a combobox threw away are
   typed with the focus in the field itself, so a page's keyboard shortcuts (x.com) never see the keys.
@@ -928,6 +933,20 @@ a vault is read differs:
 
 Tests: `server/pwmanagers.test.ts` (tokens, the parsers, a fake `bw` that fails on a secret in argv, a real `.kdbx`
 through keepassxc-cli, the logins flow on a Bitwarden vault).
+
+## Connect a password manager step by step
+
+The person sees these guides as "Step by step" under the Connect form (web, iPhone, Android, translated), and the agent
+leads the person through connecting 1Password, Bitwarden / Vaultwarden or KeePassXC with the same guides in
+`server/pwguides.ts` (`connectGuides` of `GET /api/passwords`; the Passwords setup item and `login_list` point there).
+Each guide has what the person needs, the steps in their order, the pitfalls and links, plus shared rules (one step
+per card, never a credential in the chat, `login_list` as the check). The order matters most in 1Password: a new vault
+of its own first (a service account can never get the built-in Private, Personal or Employee vault, nor a family's
+default Shared vault), then the logins moved or copied into it, then the read-only service account for that vault (its
+vaults cannot change after it is made), then the token into Dreamshift. Bitwarden: best a separate agents account in a
+free organization with one collection (the member must be confirmed; items moved into an organization cannot move
+back), an EU account needs the server field. KeePassXC: best a separate `.kdbx` with a password (no hardware key), the
+file on the server, the group name exact. Change the guides there when a manager changes its menus.
 
 ## Setup (once per person)
 

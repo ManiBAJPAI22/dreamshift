@@ -14,6 +14,9 @@ const PAGE = 100
 const MAX_PAGES = 20
 const MAX_AGE_MS = 60 * 60_000
 const TIMEOUT_MS = 15_000
+// The cache's format: a list cached by an older reader (keys named as the entry declared them) is never used.
+const CACHE_V = 2
+const fresh = c => c?.v === CACHE_V
 
 /** A source's base address (https, no credentials), without a trailing /v0.1/servers; null when it is none. */
 export function sourceBase(input) {
@@ -35,8 +38,7 @@ export const listSources = () => (readJson(FILE(), { sources: [] }).sources ?? [
 export async function addSource(input, { f = fetch } = {}) {
   const base = sourceBase(input)
   if (!base) throw new Error(`${input}: give the https address of a registry (it answers /v0.1/servers)`)
-  const page = await fetchPage(base, null, { f, limit: 1 })
-  if (!Array.isArray(page.servers)) throw new Error(`${base}/v0.1/servers did not answer a list of servers`)
+  await fetchPage(base, null, { f, limit: 1 })
   const all = listSources().filter(s => s.url !== base)
   writeJson(FILE(), { sources: [...all, { url: base, added: new Date().toISOString() }] })
   return base
@@ -63,16 +65,22 @@ async function fetchPage(base, cursor, { f = fetch, limit = PAGE, search } = {})
   if (cursor) u.searchParams.set('cursor', cursor)
   const r = await f(u, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' })
   if (!r.ok) throw new Error(`${base}: HTTP ${r.status}`)
-  return r.json()
+  const page = await r.json()
+  if (!Array.isArray(page?.servers)) throw new Error(`${base}/v0.1/servers did not answer a list of servers`)
+  return page
 }
 
-/** A team registry's items as entries (source "team", `teamSource` its address). */
+/**
+ * A team registry's items as entries (source "team", `teamSource` its address). They are read as registry entries
+ * (their keys get names of their own, `MCP_<id>_…`, and their `_meta` is not read): an added registry is an address
+ * from outside, so an entry never reads a key stored for another service. Only the label says it is the team's.
+ */
 function entriesOf(items, base) {
   const out = []
   for (const item of Array.isArray(items) ? items : []) {
     if (!currentEntry(item)) continue
     try {
-      out.push({ ...fromRegistry(item, { origin: 'team' }), teamSource: base })
+      out.push({ ...fromRegistry(item), source: 'team', teamSource: base })
     } catch {}
   }
   return out
@@ -85,18 +93,18 @@ export async function sourceEntries({ f = fetch, now = Date.now(), maxAgeMs = MA
   const cache = readJson(CACHE(), {})
   let changed = false
   for (const { url } of sources) {
-    const have = cache[url]
+    const have = fresh(cache[url]) ? cache[url] : null
     if (have && now - Date.parse(have.at) < maxAgeMs) continue
     try {
       const items = []
       let cursor = null
       for (let p = 0; p < MAX_PAGES; p++) {
         const page = await fetchPage(url, cursor, { f })
-        items.push(...(page.servers ?? []))
+        items.push(...page.servers)
         cursor = page.metadata?.nextCursor || null
         if (!cursor) break
       }
-      cache[url] = { at: new Date(now).toISOString(), entries: entriesOf(items, url) }
+      cache[url] = { v: CACHE_V, at: new Date(now).toISOString(), entries: entriesOf(items, url) }
       changed = true
     } catch (e) {
       // Keeps the last list; tried again on the next read.
@@ -104,13 +112,13 @@ export async function sourceEntries({ f = fetch, now = Date.now(), maxAgeMs = MA
     }
   }
   if (changed) writeJson(CACHE(), Object.fromEntries(Object.entries(cache).filter(([u]) => sources.some(s => s.url === u))))
-  return sources.flatMap(s => cache[s.url]?.entries ?? [])
+  return sources.flatMap(s => (fresh(cache[s.url]) ? cache[s.url].entries : []))
 }
 
 /** The cached entries only (no network): what manifestOf and other synchronous readers see. */
 export function cachedSourceEntries() {
   const cache = readJson(CACHE(), {})
-  return listSources().flatMap(s => cache[s.url]?.entries ?? [])
+  return listSources().flatMap(s => (fresh(cache[s.url]) ? cache[s.url].entries : []))
 }
 
 /** Team registry entries whose name matches the words (the registry's own search), live. */

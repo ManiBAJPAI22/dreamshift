@@ -169,12 +169,12 @@ const ollama = (baseUrl: string, models = ['local-model']): Local => ({ id: 'oll
 
 test('a task never moves up to a provider that is not running, and takes the next one that is (#4046)', async (t) => {
   const off = await localServer(t);
+  const on = await localServer(t); // bind before stopping `off` so the OS cannot hand out the same port again
   await off.stop(); // its port is free again: nothing answers there
   const { id, limitFrom } = belowLocal(t, ollama(off.baseUrl));
   assert.equal(await returnFromLimit(), 0);
   assert.deepEqual(placeOf(id), { provider: 'openrouter', model: 'vendor/test-model', limitFrom });
 
-  const on = await localServer(t);
   const next = belowLocal(t, ollama(off.baseUrl), { id: 'lmstudio', kind: 'lmstudio', name: 'LM Studio', baseUrl: on.baseUrl, models: ['local-model'] });
   await returnFromLimit();
   assert.deepEqual(placeOf(next.id), { provider: 'lmstudio', model: 'local-model', limitFrom: next.limitFrom });
@@ -248,4 +248,11 @@ test('a task that waits at a limit goes on once, though both ways on find the sa
   await turnEnded(id);
   assert.equal(store.getEvents(id).filter((e) => e.kind === 'user').length, 1);
   assert.equal(store.getEvents(id).filter((e) => e.kind === 'activity' && e.act === 'provider').length, 1);
+});
+
+test('a chat on Automatic that moved up to the strong model at a limit goes back on the strong one', async () => {
+  const id = taskOn('codex', 'gpt-test', { pending: 'reply', route: { pick: 'opus', up: true }, limitFrom: { provider: 'claude', model: 'sonnet', until: Date.now() - 1000 } });
+  await returnFromLimit();
+  assert.deepEqual(placeOf(id), { provider: undefined, model: 'opus', limitFrom: null });
+  await done(id);
 });

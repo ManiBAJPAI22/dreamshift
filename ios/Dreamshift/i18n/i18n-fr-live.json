@@ -182,6 +182,8 @@
   "not checked yet": "pas encore vérifié",
   "Not connected": "Non connecté",
   "Not on this install": "Absent de cette installation",
+  "Turned off for this whole install (TASKDESK_RETRO=off).": "Désactivé pour toute cette installation (TASKDESK_RETRO=off).",
+  "Your server runs it.": "C’est votre serveur qui s’en charge.",
   "Not reachable": "Inaccessible",
   "not reachable": "injoignable",
   "Not ready": "Pas prêt",
@@ -241,7 +243,7 @@
   "Refused": "Refusé",
   "Refused: {error}": "Refusé : {error}",
   "Releases only, the safest choice": "Versions publiées uniquement, le choix le plus sûr",
-  "Remove": "Retirer",
+  "Remove": "Supprimer",
   "Remove {name}?": "Supprimer {name} ?",
   "Repair failures at once": "Réparer les échecs immédiatement",
   "Repair waits": "Réparation en attente",
@@ -418,6 +420,7 @@
   "The server is not reachable right now. Is Tailscale on?": "Le serveur est injoignable pour le moment. Tailscale est-il activé ?",
   "Dreamshift is not reachable right now. Is Tailscale on?": "Dreamshift est injoignable pour le moment. Tailscale est-il activé ?",
   "it is still starting": "il démarre encore",
+  "another server is open in the app": "un autre serveur est ouvert dans l’app",
   "{version} (build {build})": "{version} (build {build})",
   "This app": "Cette application",
   "Apple's speech to text needs iOS 26.": "La reconnaissance vocale d’Apple nécessite iOS 26.",
@@ -546,5 +549,9 @@
   "Update": "Mettre à jour",
   "Channel: {channel}. The server and all your computers follow it from the next check (never back to an older version)": "Canal : {channel}. Le serveur et tous vos ordinateurs le suivent dès la prochaine vérification (jamais vers une version plus ancienne)",
   "Moves to {channel}…": "Passe à {channel}…",
-  "Too old to switch from here: update it there once": "Trop ancien pour changer d’ici : mettez-le à jour une fois sur place"
+  "Too old to switch from here: update it there once": "Trop ancien pour changer d’ici : mettez-le à jour une fois sur place",
+  "the invite link has expired. Make a new one on a device that is already connected": "le lien d’invitation a expiré. Créez-en un nouveau sur un appareil déjà connecté",
+  "the invite link was used already. Make a new one on a device that is already connected": "le lien d’invitation a déjà été utilisé. Créez-en un nouveau sur un appareil déjà connecté",
+  "Chats are shared on this server": "Les chats sont partagés sur ce serveur",
+  "Your teammates can read your chats and write in them. What they send waits for your OK: it reaches your agent only once you allow it.": "Tes coéquipiers peuvent lire tes chats et y écrire. Ce qu'ils envoient attend ton accord : cela n'atteint ton agent qu'une fois que tu l'autorises."
 }

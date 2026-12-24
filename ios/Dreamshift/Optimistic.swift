@@ -20,6 +20,8 @@ struct TaskPatch {
     var setSeen = false, seen: [String: Double]? = nil, seenWho = "", seenNews: Double? = nil
 
     static let archive = TaskPatch(status: "archived", setPending: true, pending: nil, setRemind: true, remindAt: nil)
+    /// Archive on a Bot's chat is Back to Bots: idle, not archived (server bots.ts backToBots). Only End Bot ends it.
+    static let backToBots = TaskPatch(status: "input", setPending: true, pending: nil, setRemind: true, remindAt: nil)
     static let unarchive = TaskPatch(status: "input", setPending: true, pending: "reply", setRemind: true, remindAt: nil)
     static let unremind = TaskPatch(setRemind: true, remindAt: nil)
     static let stop = TaskPatch(status: "input", setPending: true, pending: "stopped", busy: false)
@@ -44,7 +46,9 @@ struct TaskPatch {
     /// The local change of a task action, nil when it has none to show.
     static func of(_ action: String, task: TaskItem?, body: [String: Any]) -> TaskPatch? {
         switch action {
-        case "archive": return .archive
+        case "archive":
+            if let task, task.bot != nil, task.channel == nil, body["endJobs"] as? Bool != true { return task.status == "archived" ? nil : .backToBots }
+            return .archive
         case "unarchive": return .unarchive
         case "unremind": return .unremind
         case "stop": return .stop

@@ -1,5 +1,5 @@
-/* The connector catalog on the Connectors page (web/ConnectorCatalog.tsx; docs/connectors-catalog.md): Featured tiles
-   in one row that scrolls sideways, the search, one filter row (category chips, then Source and Sign-in menus), the
+/* The connector catalog on the Connectors page (web/ConnectorCatalog.tsx; docs/connectors-catalog.md): the
+   search, one filter row (category chips, then Source and Sign-in menus), the
    result rows (icon, name, its about; stars; Connect or "Connected"), and the detail sheet with its connect form.
    Calm like the Settings lists: one idea per row, quiet secondary text, tokens only. */
 .cc { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
@@ -15,17 +15,6 @@
 .cc-logo.img img { width: 18px; height: 18px; object-fit: contain; }
 .cc-logo.big { width: 36px; height: 36px; border-radius: var(--radius-md); font-size: var(--fs-md); }
 .cc-logo.big.img img { width: 22px; height: 22px; }
-
-/* Featured: tiles with the service's icon and its name, one row that scrolls sideways and snaps to a tile. */
-.cc-featured { display: flex; flex-direction: column; gap: 8px; }
-.cc-fhead { display: flex; flex-direction: column; gap: 2px; }
-.cc-fh { font-size: var(--fs-xs); color: var(--ink-faint); font-weight: 500; }
-.cc-fwhy { font-size: var(--fs-xs); color: var(--ink-faint); }
-.cc-strip { display: flex; gap: 8px; overflow-x: auto; padding: 1px 1px 4px; scrollbar-width: thin; scroll-snap-type: x mandatory; scroll-padding-left: 1px; }
-.cc-strip .cc-tile { flex: none; width: 112px; height: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 0 0 1px var(--line); text-align: left; white-space: normal; scroll-snap-align: start; }
-.cc-strip .cc-tile:hover { background: var(--surface-hover); }
-.cc-strip .cc-tile.sk { height: 82px; box-shadow: none; }
-.cc-tile-name { font-size: var(--fs-sm); font-weight: 550; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The search. */
 .cc-search { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: var(--radius-sm); box-shadow: 0 0 0 1px var(--line); background: var(--surface); color: var(--ink-faint); }

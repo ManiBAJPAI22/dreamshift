@@ -45,10 +45,20 @@ test('stripQuoted: a quote header in another language goes by its shape, the per
   for (const head of [
     'Le lun. 14 déc. 2026 à 10:15, Jane Weber <jane.weber@example.com> a\nécrit :',
     'El lun, 14 dic 2026 a las 10:15, Jane Weber (<jane@example.com>) escribió:',
+    // Thunderbird: no address, its short date and time at the start
+    'Le 14/12/2026 à 10:15, Jane Weber a écrit :',
+    'El 14/12/26 a las 10:15, Jane Weber escribió:',
   ]) assert.equal(s.stripQuoted(`Parfait.\n\n${head}\n> Jeudi ?\nOui.\n> À 10 h ?`), 'Parfait.\n\nOui.', head)
   // No date beside the address, or no quote below: the person's own line
   assert.equal(s.stripQuoted('On se voit à 10 h.\nDemande à Ada <ada@example.com> :\n> Quel jour ?'), 'On se voit à 10 h.\nDemande à Ada <ada@example.com> :')
   assert.equal(s.stripQuoted('Le 14, écris à Ada <ada@example.com> :\nelle a le devis.'), 'Le 14, écris à Ada <ada@example.com> :\nelle a le devis.')
+  // A date and time further into the line, without an address: the person's own line
+  assert.equal(s.stripQuoted('Parfait.\nLa réunion passe au 14/12/2026 à 10:15 :\n> Jeudi ?'), 'Parfait.\nLa réunion passe au 14/12/2026 à 10:15 :')
+})
+
+test('stripQuoted recognizes a reply header ending in a fullwidth colon', () => {
+  const text = '確認しました。\n2026年12月14日 10:15、田中 <t@example.com>：\n> こちらでよろしいですか？'
+  assert.equal(s.stripQuoted(text), '確認しました。')
 })
 
 test('stripQuoted: Outlook\'s header block goes by its shape in any language, with everything below it', () => {
@@ -93,6 +103,15 @@ test('bodyOf: text/plain first, html as text', () => {
   assert.equal(s.bodyOf(mixed).trim(), 'Real')
 })
 
+test('bodyOf and forwardBlock keep numbers on opposite sides of a horizontal rule separate', () => {
+  for (const rule of ['<hr>', '<HR/>', '<hr class="divider" />']) {
+    const payload = { mimeType: 'text/html', body: { data: enc('Balance: $120' + rule + '30 days left') } }
+    const expected = 'Balance: $120\n30 days left'
+    assert.equal(s.bodyOf(payload), expected)
+    assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + expected))
+  }
+})
+
 test('bodyOf and mailParts: an iPhone mail with photos between its paragraphs reads whole', () => {
   // iPhone Mail sends text, photo, text, photo, text: the question after the photos is the point of the mail.
   const text = (t) => ({ mimeType: 'text/plain', body: { data: enc(t) } })
@@ -132,6 +151,10 @@ test('decodeWords: RFC 2047 encoded-words in header values read as text', () => 
   assert.equal(s.decodeWords('=?UTF-8?Q?Gr=C3?= =?UTF-8?Q?=BC=C3=9Fe?='), 'Grüße')
   // Words in two charsets next to each other still read each in its own.
   assert.equal(s.decodeWords('=?ISO-8859-1?Q?Andr=E9?= =?UTF-8?Q?_M=C3=BCller?='), 'André Müller')
+  // RFC 2231 language tags (`charset*lang`) are stripped before decoding and grouping.
+  assert.equal(s.decodeWords('=?UTF-8*en?Q?Caf=C3=A9?= report'), 'Café report')
+  assert.equal(s.decodeWords('=?ISO-8859-1*de?Q?Gr=FC=DFe?='), 'Grüße')
+  assert.equal(s.decodeWords('=?UTF-8*en?Q?Gr=C3?= =?UTF-8?Q?=BC=C3=9Fe?='), 'Grüße')
   // A malformed word between two good ones stays as it came, with the spaces around it.
   assert.equal(s.decodeWords('=?UTF-8?Q?a?= =?UTF-8?X?b?= =?UTF-8?Q?c?='), 'a =?UTF-8?X?b?= c')
   // Plain text, a charset we do not read and a malformed word stay as they came.
@@ -179,6 +202,21 @@ test('gmailThread: the Cc header is kept next to To, and left out when the mail 
   assert.deepEqual(t.messages.map(m => [m.to, m.cc]), [['me@example.com', 'Bob Marsh <bob@example.com>, cleo@example.com'], ['me@example.com', undefined]])
 })
 
+test('gmailThread: a shortened To or Cc never suggests a different address', () => {
+  const first = '"Doe, Jane" <jane@example.org>'
+  const prefix = first + ', ' + 'team@example.org, '.repeat(19)
+  const address = 'a'.repeat(400 - prefix.length - '@example.com'.length) + '@example.com'
+  const m = msg('m1', 'bob@example.org', 'hello')
+  const synced = value => {
+    m.payload.headers = ['To', 'Cc'].map(name => ({ name, value }))
+    return s.gmailThread({ id: 't1', messages: [m] }, 'me@example.com').messages[0]
+  }
+  const cut = synced(prefix + address + '.cn')
+  assert.equal(cut.to, prefix.slice(0, -2))
+  assert.equal(cut.cc, cut.to)
+  assert.equal(synced(prefix + address + ', next@example.org').to, prefix + address)
+})
+
 test('gmailThread: a long To header cut at 400 keeps a whole emoji', () => {
   const th = {
     id: 't8',
@@ -204,10 +242,18 @@ test('gmailThread: a long attachment name cut at 200 keeps a whole emoji', () =>
 })
 
 test('decodeEntities: a capital letter stays capital, an all-caps name still reads', () => {
-  assert.equal(s.decodeEntities('&Eacute;cole, &Egrave;re, &Agrave; bient&ocirc;t'), 'École, Ère, À bient&ocirc;t')
+  assert.equal(s.decodeEntities('&Eacute;cole, &Egrave;re, &Agrave; bient&ocirc;t'), 'École, Ère, À bientôt')
   assert.equal(s.decodeEntities('&eacute;t&eacute;'), 'été')
   assert.equal(s.decodeEntities('&AMP; &LT;b&GT;'), '& <b>')
   assert.equal(s.decodeEntities('&EUml;'), '&EUml;', 'a mixed-case name it does not know stays as it is')
+  assert.equal(s.decodeEntities('&constructor;&CONSTRUCTOR;&toString;&valueOf;'), '&constructor;&CONSTRUCTOR;&toString;&valueOf;')
+})
+
+test('decodeEntities: the letters of Spanish, Portuguese and French, and signs as £ and °', () => {
+  assert.equal(s.decodeEntities('&iquest;Ma&ntilde;ana la reuni&oacute;n, Mar&iacute;a?'), '¿Mañana la reunión, María?')
+  assert.equal(s.decodeEntities('Jo&atilde;o, condi&ccedil;&otilde;es'), 'João, condições')
+  assert.equal(s.decodeEntities('No&euml;l, c&oelig;ur, re&ccedil;u, &Ccedil;a'), 'Noël, cœur, reçu, Ça')
+  assert.equal(s.decodeEntities('5 &pound;, 20 &deg;C, &frac12;'), '5 £, 20 °C, ½')
 })
 
 test('tidyText: a ZWJ/ZWNJ between characters is text, at the edges it is filler (#2315)', () => {
@@ -234,10 +280,22 @@ test('gmailThread: the whole thread, own mail marked, the whole Gmail inbox mirr
   assert.equal(s.gmailThread({ id: 't6', messages: [msg('m1', 'News <news@example.com>', 'x', ['INBOX', 'CATEGORY_UPDATES'])] }, 'me@example.com').auto, true)
 })
 
+test('slackHits: a labeled channel mention matches the same member as a plain mention', () => {
+  const hits = ['<@U25>', '<@U25|alex>', '<@U250|alex>', '<@U1|U25>', '<@U25|unfinished'].map((text, i) => ({
+    ts: String(10 + i), channel: { id: 'C1' }, user: 'U1', text,
+  }))
+  assert.deepEqual(s.slackHits(hits, 'U25', '9'), hits.slice(0, 2))
+})
+
 test('slackText, slackHits, slackConversations', () => {
   assert.equal(s.slackPlain('Plan *Friday* _x_ snake_case ~old~ 2*3*4'), 'Plan Friday x snake_case old 2*3*4')
   assert.equal(s.slackText('hi <@U2> see <https://example.com|this> in <#C1|general> &amp; more', { U2: 'Tim' }), 'hi @Tim see this (https://example.com) in #general & more')
   assert.equal(s.slackText('write to <mailto:jane@example.com|jane@example.com> or <mailto:ops@example.com>'), 'write to jane@example.com or ops@example.com')
+  // User groups, dates and broadcasts read as in the thread view (web/slackview.ts `entity`), never as Slack's markup.
+  assert.equal(s.slackText('<!subteam^S1|@design> and <!subteam^S2|ops>, <!subteam^S3>: due <!date^1392734382^{date_short}|Feb 18, 2014>'), '@design and @ops, @group: due Feb 18, 2014')
+  assert.equal(s.slackText('<!here|here> <!channel|@channel> <!everyone> in <#C1> and <#C2|>'), '@here @channel @everyone in #C1 and #C2')
+  assert.equal(s.slackText('typed: &lt;!subteam^S1|@design&gt;'), 'typed: <!subteam^S1|@design>')
+  { const t = Date.now(); s.slackText('<!subteam^S'.repeat(30_000) + '<!date^1|'.repeat(30_000) + '<#C1|'.repeat(30_000)); assert.ok(Date.now() - t < 500, 'groups and dates stay linear too') }
   { const t = Date.now(); s.slackText('<@A|'.repeat(30_000) + '<https:x'.repeat(30_000)); assert.ok(Date.now() - t < 500, 'slackText stays linear without a closing >') }
   const im = { id: 'D1', is_im: true }
   const ch = { id: 'C1', name: 'eng' }
@@ -413,6 +471,18 @@ test('readable: Google accounts and Slack workspaces to add with one click', asy
   ])
 })
 
+test('slackThread: Inbox search gets file names even when the message has text', async () => {
+  const { slackThread } = await import('../lib/inboxsync.mjs')
+  const { messages } = slackThread({ channel: { id: 'D1', is_im: true }, ext: 'D1' }, [
+    { ts: '1.0', text: 'Report', files: [{ name: 'report.pdf' }, { title: 'Notes' }] },
+    { ts: '2.0', text: 'Thanks' },
+    { ts: '3.0', files: [{ mode: 'tombstone' }, { mode: 'hidden_by_limit' }] },
+  ], 'ME', {})
+  assert.deepEqual(messages[0].files, ['report.pdf', 'Notes'])
+  assert.equal(messages[1].files, undefined)
+  assert.equal(messages[2].files, undefined)
+})
+
 test('slackThread: a thread only apps wrote in is automatic (FYI), one with a person is not', async () => {
   const { slackThread } = await import('../lib/inboxsync.mjs')
   const cv = { ext: 'D1', channel: { id: 'D1', is_im: true } }
@@ -461,6 +531,15 @@ test('gmailReply: an encoded name with a comma stays one recipient', () => {
   assert.match(Buffer.from(r.raw, 'base64url').toString('utf8'), /^To: =\?UTF-8\?Q\?M=C3=BCller=2C_Anna\?= <anna@example\.com>$/m)
 })
 
+test('gmailReply: a name typed or shown in the compose is encoded in To and Cc, as in a new mail', () => {
+  const th = { messages: [{ id: 'a', labelIds: ['INBOX'], payload: { headers: [{ name: 'From', value: 'a@example.com' }, { name: 'Subject', value: 'Hi' }] } }] }
+  const r = s.gmailReply(th, 'me@example.com', 'x', '"Müller, Jürgen" <j@example.com>, Bob <bob@example.com>', { cc: 'José <jose@example.com>' })
+  const head = r.mime.split('\r\n\r\n')[0]
+  assert.match(head, /^[\x00-\x7f]*$/, 'a header is plain ASCII')
+  assert.match(head, /^To: =\?UTF-8\?B\?TcO8bGxlciwgSsO8cmdlbg==\?= <j@example\.com>, Bob <bob@example\.com>$/m)
+  assert.deepEqual([r.to[0], r.cc], ['"Müller, Jürgen" <j@example.com>', ['José <jose@example.com>']])
+})
+
 test('gmailReply modes: Reply only to the sender, Forward with its block, typed Cc, a picked message', () => {
   const h = (n, v) => ({ name: n, value: v })
   const b = t => Buffer.from(t, 'utf8').toString('base64url')
@@ -478,6 +557,7 @@ test('gmailReply modes: Reply only to the sender, Forward with its block, typed 
   const typed = s.gmailReply(th, 'me@example.com', 'ok', 'boss@example.com', { cc: 'x@example.com, me@example.com' })
   assert.deepEqual([typed.to, typed.cc], [['boss@example.com'], ['x@example.com']])
   assert.throws(() => s.gmailReply(th, 'me@example.com', 'fyi', undefined, { mode: 'forward' }), /forward it to/)
+  assert.throws(() => s.gmailReply(th, 'me@example.com', 'FYI', 'boss@example.com', { mode: 'forward', msg: 'gone' }), /message.*forward/i)
   const fwd = s.gmailReply(th, 'me@example.com', 'FYI', 'boss@example.com', { mode: 'forward', msg: 'a' })
   assert.match(dec(fwd), /^Subject: Fwd: Pilot$/m)
   assert.deepEqual(fwd.cc, [])
@@ -560,6 +640,12 @@ test('sendReply forward: the original attachments go along (the kept ones), thro
     if (u.pathname.endsWith('/messages/send')) { sent.push([u.pathname, u.search, init.headers['content-type'], String(init.body)]); return ok({ id: 's1', threadId: 't1' }) }
     return new Response('{}', { status: 404 })
   }
+  // File 0 belonged to the selected mail. Never fetch or forward file 0 of the mail left in the thread.
+  const missing = await s.sendReply({ channel: 'email', connector: 'google-work', ext: 't1', text: 'FYI', mode: 'forward', msg: 'gone', files: [0], to: 'boss@example.com' }, { fetcher, dir })
+  assert.deepEqual(fetched, [])
+  assert.deepEqual(sent, [])
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /message.*forward/i)
   const r = await s.sendReply({ channel: 'email', connector: 'google-work', ext: 't1', text: 'FYI', mode: 'forward', to: 'boss@example.com' }, { fetcher, dir })
   assert.deepEqual([r.ok, r.files, r.skipped], [true, 2, ['huge.mp4']])
   assert.deepEqual(fetched, ['A1', 'A2'])
@@ -575,7 +661,7 @@ test('sendReply forward: the original attachments go along (the kept ones), thro
   // Only the kept ones: the person took the PDF out.
   fetched.length = 0
   sent.length = 0
-  const kept = await s.sendReply({ channel: 'email', connector: 'google-work', ext: 't1', text: '', mode: 'forward', to: 'boss@example.com', files: [1] }, { fetcher, dir })
+  const kept = await s.sendReply({ channel: 'email', connector: 'google-work', ext: 't1', text: '', mode: 'forward', msg: 'm1', to: 'boss@example.com', files: [1] }, { fetcher, dir })
   assert.deepEqual([kept.files, kept.skipped, fetched], [1, undefined, ['A2']])
   // None kept: a plain message again, no upload.
   sent.length = 0
@@ -600,6 +686,13 @@ test('bodyOf: HTML mail as text without the hidden preheader, entities or layout
   assert.equal(s.bodyOf({ mimeType: 'text/plain', body: { data: enc('Hallo \n  ‌ ‌\n\n\n\nEnde') } }), 'Hallo\n\nEnde')
 })
 
+test('bodyOf: line breaks with attributes keep numbers on separate lines', () => {
+  const body = html => s.bodyOf({ mimeType: 'text/html', body: { data: enc(html) } })
+  assert.equal(body('Invoice 123<br class="line">456 items'), 'Invoice 123\n456 items')
+  assert.equal(body('A<BR style="clear:both" />B<br/>C<br>D'), 'A\nB\nC\nD')
+  assert.equal(body('A<br-label>123</br-label>B'), 'A123B')
+})
+
 test('bodyOf: a hidden tag ends at its own close; unclosed blocks and any case as before', () => {
   const body = html => s.bodyOf({ mimeType: 'text/html', body: { data: Buffer.from(html).toString('base64url') } })
   // A hidden tracking image has no </img>: it once ran to the next </i>, and the text between was gone.
@@ -608,6 +701,17 @@ test('bodyOf: a hidden tag ends at its own close; unclosed blocks and any case a
   assert.equal(body('<div title="a<b" style="display:none">pre</div><p>Body</p>'), 'Body')
   assert.equal(body('<TITLE>T</title><DIV style="DISPLAY: none">x</Div><p>Body</p>'), 'Body')
   assert.equal(body('<title>T<p>Body</p>'), 'TBody')
+  // Comments (such as Outlook MSO conditionals) and self-closing tags inside or before a hidden preheader must not shift its close onto the outer wrapper.
+  assert.equal(body('<div><div style="display:none"><!--[if mso]><div><![endif]-->Hidden preheader</div><div>Important visible body</div></div>'), 'Important visible body')
+  assert.equal(body('<!-- <div style="display:none"> --><div>Important visible body</div>'), 'Important visible body')
+  assert.equal(body('<div><div style="display:none"><div/>Hidden preheader</div><div>Important visible body</div></div>'), 'Important visible body')
+  assert.equal(body('<div style="display:none" /><div>Important visible body</div>'), 'Important visible body')
+})
+
+test('bodyOf: visible header and custom elements survive a stray closing tag', () => {
+  const body = html => s.bodyOf({ mimeType: 'text/html', body: { data: enc(html) } })
+  assert.equal(body('<HEADER><p>Visible header</p></HEADER><p>Visible body</p></head><p>Footer</p>'), 'Visible header\nVisible body\nFooter')
+  assert.equal(body('<style-card><p>Visible text</p></style-card></style><style media="all">.hidden {}</style><p>Body</p>'), 'Visible text\nBody')
 })
 
 test('bodyOf: a crafted HTML mail takes time in step with its size', () => {
@@ -1075,6 +1179,9 @@ test('gmailNew and gmailReply: a list with semicolons, as Outlook copies it, goe
   assert.deepEqual(all('undisclosed-recipients:;').cc, [])
   assert.deepEqual(all('Team: a@example.com, "Doe: Max" <max@example.com>;, me@example.com').cc, ['a@example.com', '"Doe: Max" <max@example.com>'])
   assert.deepEqual(s.splitAddresses('Team: a@example.com, b@example.com; c@example.com'), ['a@example.com', 'b@example.com', 'c@example.com'])
+  // A quoted name may hold an escaped quote (parseAddress reads it): the comma after it is still in the name.
+  assert.deepEqual(s.splitAddresses('"A \\" B, C" <x@y>, z@w'), ['"A \\" B, C" <x@y>', 'z@w'])
+  assert.deepEqual(s.splitAddresses('"A \\" B" <x@y>, z@w'), ['"A \\" B" <x@y>', 'z@w'])
 })
 
 test('composeMail: sends a new Gmail thread (no threadId), errors named, a lost answer is "not sure"', async () => {
@@ -1132,14 +1239,17 @@ test('readAgenda: one day of the primary calendar, trimmed (no description, only
     'slack-acme': { recipe: 'slack', type: 'stdio', env: { SLACK_MCP_XOXP_TOKEN: 'xoxp-test' } },
   } }))
   fs.writeFileSync(path.join(dir, 'google', 'me@example.com.json'), JSON.stringify({ token: 'ya29.ok', expiry: '2999-01-01T00:00:00Z', refresh_token: 'r', client_id: 'c', token_uri: 'https://oauth2.googleapis.com/token' }))
+  const docs = [1, 2, 3, 4].map(n => `https://example.com/doc/${n}`)
+  const meeting = 'https://meet.google.com/abc-defg-hij'
+  const description = docs.map(url => `<a href="${url}">${url}</a>`).join(' ') + ' ' + meeting
   const calls = []
   const fetcher = async (url, init = {}) => {
     const u = new URL(url)
     calls.push({ method: init.method ?? 'GET', path: u.pathname, q: Object.fromEntries(u.searchParams), auth: init.headers?.Authorization })
     // Two pages: Google may return a nextPageToken on a short page.
-    if (u.searchParams.get('pageToken') === 'n2') return new Response(JSON.stringify({ items: [{ id: 'e2', summary: 'Second page', start: { dateTime: '2026-12-11T11:00:00+01:00' }, end: { dateTime: '2026-12-11T12:00:00+01:00' } }] }), { status: 200 })
+    if (u.searchParams.get('pageToken') === 'n2') return new Response(JSON.stringify({ items: [{ id: 'e2', summary: 'Second page', description, start: { dateTime: '2026-12-11T11:00:00+01:00' }, end: { dateTime: '2026-12-11T12:00:00+01:00' } }] }), { status: 200 })
     return new Response(JSON.stringify({ items: [
-      { id: 'e1', iCalUID: 'invite-one', summary: 'Review', start: { dateTime: '2026-12-11T09:00:00+01:00' }, end: { dateTime: '2026-12-11T10:00:00+01:00' }, description: 'Agenda: https://example.com/doc\nJoin https://us02web.zoom.us/j/123?pwd=x', attendees: [{ email: 'a@example.com' }, { email: 'me@example.com', self: true, responseStatus: 'declined' }], conferenceData: { entryPoints: [{ entryPointType: 'phone', uri: 'tel:+1' }, { entryPointType: 'video', uri: 'https://meet.google.com/abc' }] } },
+      { id: 'e1', iCalUID: 'invite-one', summary: 'Review', start: { dateTime: '2026-12-11T09:00:00+01:00' }, end: { dateTime: '2026-12-11T10:00:00+01:00' }, description: 'Agenda: https://example.com/doc\nJoin <a href="https://us02web.zoom.us/j/123?from=invite&amp;pwd=x">Zoom</a> HtTpS://meet.google.com/abc-defg-hij', attendees: [{ email: 'a@example.com' }, { email: 'me@example.com', self: true, responseStatus: 'declined' }], conferenceData: { entryPoints: [{ entryPointType: 'phone', uri: 'tel:+1' }, { entryPointType: 'video', uri: 'https://meet.google.com/abc' }] } },
       { summary: 'no id' },
     ], nextPageToken: 'n2' }), { status: 200 })
   }
@@ -1156,11 +1266,12 @@ test('readAgenda: one day of the primary calendar, trimmed (no description, only
   assert.equal(calls[0].q.timeMin, '2026-12-10T23:00:00.000Z')
   assert.match(calls[0].auth, /^Bearer ya29\./)
   assert.equal(r.events.length, 2, 'both pages')
+  assert.deepEqual(r.events[1].urls, [...docs, meeting], 'repeated links leave room for the meeting')
   const e = r.events[0]
   assert.match(calls[0].q.fields, /\biCalUID\b/)
   assert.equal(e.iCalUID, 'invite-one')
   assert.equal(e.description, undefined)
-  assert.deepEqual(e.urls, ['https://example.com/doc', 'https://us02web.zoom.us/j/123?pwd=x'])
+  assert.deepEqual(e.urls, ['https://example.com/doc', 'https://us02web.zoom.us/j/123?from=invite&pwd=x', 'HtTpS://meet.google.com/abc-defg-hij'])
   assert.deepEqual(e.video, ['https://meet.google.com/abc'])
   assert.equal(e.self, 'declined')
   assert.equal(JSON.stringify(e).includes('a@example.com'), false)
@@ -1170,6 +1281,12 @@ test('readAgenda: one day of the primary calendar, trimmed (no description, only
   assert.equal(calls.length, 2)
   // Through the command's entry, like the service calls it.
   assert.equal((await s.runSync({ agenda: { connector: 'google-work', from: '2026-12-10T23:00:00Z', to: '2026-12-11T23:00:00Z' } }, { fetcher, dir })).ok, true)
+
+  const inviteHtml = '<p>https://zoom.us/j/123?pwd=abc&nbsp;Join https://zoom.us/j/456?pwd=def&#160;More https://zoom.us/j/789?pwd=ghi&#xA0;Info</p>'
+  const invite = await s.readAgenda({ connector: 'google-work', from: '2026-12-10T23:00:00Z', to: '2026-12-11T23:00:00Z' }, {
+    dir, fetcher: async () => Response.json({ items: [{ id: 'invite', description: inviteHtml }] }),
+  })
+  assert.deepEqual(invite.events[0].urls, ['https://zoom.us/j/123?pwd=abc', 'https://zoom.us/j/456?pwd=def', 'https://zoom.us/j/789?pwd=ghi'])
 })
 
 test('readAgenda: never more than AGENDA_MAX events, however many pages Google offers', async () => {
@@ -1252,6 +1369,43 @@ test('parseUtcExpiry and googleToken: naive UTC expiry from google-auth refreshe
   }
 })
 
+test('googleToken: a new sign-in is used at once, not the token cached before it', async () => {
+  const kitDir = path.join(fs.mkdtempSync(path.join(root, 'signin-')), 'kit')
+  fs.mkdirSync(path.join(kitDir, 'google'), { recursive: true })
+  fs.writeFileSync(path.join(kitDir, 'connectors.json'), JSON.stringify({ connectors: {
+    'google-again': { recipe: 'google', type: 'stdio', email: 'again@example.com', env: { USER_GOOGLE_EMAIL: 'again@example.com', WORKSPACE_MCP_CREDENTIALS_DIR: '${TASKDESK_KIT_HOME}/google' } },
+  } }))
+  const signIn = (token, expiry) => fs.writeFileSync(path.join(kitDir, 'google', 'again@example.com.json'), JSON.stringify({ token, expiry, refresh_token: 'r', client_id: 'c', token_uri: 'https://oauth2.googleapis.com/token' }))
+  const used = []
+  const fetcher = async (url, init = {}) => {
+    if (new URL(url).hostname === 'oauth2.googleapis.com') return new Response(JSON.stringify({ access_token: 'ya29.cached', expires_in: 3600 }))
+    used.push(new Headers(init.headers).get('authorization'))
+    return new Response(JSON.stringify({ items: [] }))
+  }
+  const read = () => s.readAgenda({ connector: 'google-again', from: '2026-12-10T23:00:00Z', to: '2026-12-11T23:00:00Z' }, { fetcher, dir: kitDir })
+  signIn('ya29.old', '2020-01-01T00:00:00Z')
+  assert.equal((await read()).ok, true)
+  signIn('ya29.new', '2999-01-01T00:00:00Z')
+  assert.equal((await read()).ok, true)
+  assert.deepEqual(used, ['Bearer ya29.cached', 'Bearer ya29.new'])
+})
+
+test('readMail: blank HTML falls back to plain text and an image-only body stays HTML', async () => {
+  fs.writeFileSync(path.join(dir, 'connectors.json'), JSON.stringify({ connectors: { 'google-work': { recipe: 'google', type: 'stdio', email: 'me@example.com', env: { USER_GOOGLE_EMAIL: 'me@example.com', WORKSPACE_MCP_CREDENTIALS_DIR: '${TASKDESK_KIT_HOME}/google' } } } }))
+  fs.mkdirSync(path.join(dir, 'google'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'google', 'me@example.com.json'), JSON.stringify({ token: 'ya29.ok', expiry: '2999-01-01T00:00:00Z', refresh_token: 'r', client_id: 'c', token_uri: 'https://oauth2.googleapis.com/token' }))
+  const mail = (id, html) => ({ id, payload: { mimeType: 'multipart/alternative', parts: [
+    { mimeType: 'text/plain', body: { data: enc('Invoice due Friday') } },
+    { mimeType: 'text/html', body: { data: enc(html) } },
+  ] } })
+  const image = '<img src="https://example.org/invoice.png">'
+  const fetcher = async () => Response.json({ messages: [mail('m1', '  \r\n\t'), mail('m2', image)] })
+  const r = await s.readMail({ channel: 'email', connector: 'google-work', account: 'me@example.com', ext: 't1' }, { fetcher, dir })
+  assert.equal(r.messages[0].html, undefined)
+  assert.equal(r.messages[0].text, 'Invoice due Friday')
+  assert.equal(r.messages[1].html, image)
+})
+
 test('readMail: a message gives its Reply-To, where a reply goes (the compose shows it in To)', async () => {
   fs.writeFileSync(path.join(dir, 'connectors.json'), JSON.stringify({ connectors: { 'google-work': { recipe: 'google', type: 'stdio', email: 'me@example.com', env: { USER_GOOGLE_EMAIL: 'me@example.com', WORKSPACE_MCP_CREDENTIALS_DIR: '${TASKDESK_KIT_HOME}/google' } } } }))
   fs.mkdirSync(path.join(dir, 'google'), { recursive: true })
@@ -1260,12 +1414,14 @@ test('readMail: a message gives its Reply-To, where a reply goes (the compose sh
   const thread = { messages: [
     { id: 'm1', payload: { ...body, headers: [{ name: 'From', value: 'GitHub <notifications@github.com>' }, { name: 'Reply-To', value: 'acme/app <reply+abc@reply.github.com>' }, { name: 'To', value: 'me@example.com' }] } },
     { id: 'm2', payload: { ...body, headers: [{ name: 'From', value: 'jane@example.com' }, { name: 'To', value: `${'t'.repeat(1999)}📅tail` }] } },
+    { id: 'm3', payload: { ...body, headers: [{ name: 'From', value: '=?UTF-8?Q?M=C3=BCller=2C_J=C3=BCrgen?= <juergen@example.com>' }, { name: 'To', value: 'me@example.com' }] } },
   ] }
   const r = await s.readMail({ channel: 'email', connector: 'google-work', account: 'me@example.com', ext: 't1' }, { fetcher: async () => new Response(JSON.stringify(thread), { status: 200 }), dir })
   assert.equal(r.ok, true)
   assert.equal(r.messages[0].replyTo, 'acme/app <reply+abc@reply.github.com>')
   assert.equal(r.messages[1].replyTo, undefined)
   assert.equal(r.messages[1].to, 't'.repeat(1999), 'a long To header is cut without half an emoji')
+  assert.equal(r.messages[2].from, '"Müller, Jürgen" <juergen@example.com>', 'an encoded name with a comma stays one person')
 })
 
 test('readMail: an image named many times stays a cid: address (no copy per mention); a normal newsletter still inlines', async () => {
@@ -1276,9 +1432,12 @@ test('readMail: an image named many times stays a cid: address (no copy per ment
   const img = (n, size) => ({ filename: `i${n}.png`, mimeType: 'image/png', headers: [{ name: 'Content-ID', value: `<c${n}>` }], body: { size, attachmentId: `a${n}` } })
   const data = 'A'.repeat(Math.ceil((399_000 * 4) / 3))
   const mail = (id, html, n) => ({ id, payload: { mimeType: 'multipart/related', parts: [{ mimeType: 'text/html', body: { data: b64(html) } }, ...Array.from({ length: n }, (_, k) => img(k, 399_000))] } })
+  const unnamed = mail('unnamed', '<img src="cid:c0">', 1)
+  delete unnamed.payload.parts[1].filename
   const thread = { messages: [
     mail('evil', '<img src="cid:c0">'.repeat(1000), 1),
-    mail('news', Array.from({ length: 7 }, (_, k) => `<img src="cid:c${k}">`).join(''), 7),
+    mail('news', Array.from({ length: 6 }, (_, k) => `<img src="cid:c${k}">`).join(''), 6),
+    unnamed,
   ] }
   const fetched = []
   const fetcher = async url => {
@@ -1292,5 +1451,67 @@ test('readMail: an image named many times stays a cid: address (no copy per ment
   assert.ok(evil.html.length < 100_000, `crafted mail grew to ${evil.html.length}`)
   assert.ok(evil.html.includes('cid:c0'))
   assert.ok(!fetched.some(p => p.includes('/evil/')), 'the image that does not fit is not fetched')
-  assert.ok(!news.html.includes('cid:') && news.html.split('data:image/png;base64,').length === 8)
+  assert.ok(!news.html.includes('cid:') && news.html.split('data:image/png;base64,').length === 7)
+  assert.equal(r.messages[2].html, '<img src="data:image/png;base64,' + data + '">')
+  assert.deepEqual(r.messages[2].files, [])
+
+  const pair = mail('pair', '<img src="cid:c1"><img src="cid:c10">', 0)
+  const [body] = pair.payload.parts
+  thread.messages = [pair]
+  const pairFetcher = url => url.includes('/attachments/')
+    ? Response.json({ data: url.endsWith('/a1') ? 'QQ==' : 'Qg==' })
+    : fetcher(url)
+  for (const order of [[1, 10], [10, 1]]) {
+    pair.payload.parts = [body, ...order.map(n => img(n, 1))]
+    const result = await s.readMail({ channel: 'email', connector: 'google-work', account: 'me@example.com', ext: 't1' }, { fetcher: pairFetcher, dir })
+    assert.equal(result.messages[0].html, '<img src="data:image/png;base64,QQ=="><img src="data:image/png;base64,Qg==">')
+  }
+})
+
+test('slackHit: a snippet cut at its limit keeps an emoji whole', () => {
+  const hit = s.slackHit({ ts: '1', channel: { id: 'C1', name: 'general' }, user: 'U1', text: 'a'.repeat(299) + '🚀' })
+  assert.equal(hit.snippet, 'a'.repeat(299))
+})
+test('searchMail: a query cut at 500 units keeps emojis whole instead of throwing URIError', async () => {
+  const src = gmailSetup()
+  const { fetcher } = quotaGmail({ recent: [] })
+  const r = await s.searchMail({ ...src, q: 'a'.repeat(499) + '🚀tail' }, { fetcher, dir, ...fakeTime() })
+  assert.equal(r.ok, true)
+})
+
+test('HTML mail keeps table headers separate from adjacent values in text and forwards', () => {
+  const html = '<table><tr><th>Order</th><th>Total</th></tr><tr><th scope="row">123</th><td>45</td></tr></table>'
+  const payload = { mimeType: 'text/html', body: { data: enc(html) } }
+  const expected = 'Order Total\n123 45'
+  assert.equal(s.bodyOf(payload), expected)
+  assert.ok(s.forwardBlock({ payload }).endsWith('\n\n' + expected))
+})
+
+test('Gmail uses the outer message body even when an attached message is listed first', () => {
+  const part = (mimeType, text) => ({ mimeType, body: { data: enc(text) } })
+  const attachment = {
+    mimeType: 'message/rfc822',
+    filename: 'original.eml',
+    body: { attachmentId: 'attached-message' },
+    parts: [part('text/plain', 'The attached message'), part('text/html', '<p>The attached message</p>')],
+  }
+  const html = '<p>Please read the attachment.</p>'
+  const payload = { mimeType: 'multipart/mixed', parts: [attachment, part('text/html', html)] }
+
+  assert.equal(s.bodyOf(payload), 'Please read the attachment.')
+  assert.deepEqual(s.mailParts(payload), {
+    html, text: null, inline: [],
+    files: [{ name: 'original.eml', size: 0, mime: 'message/rfc822', id: 'attached-message' }],
+  })
+  assert.equal(s.bodyOf({ ...payload, parts: [{ ...attachment, filename: '' }, ...payload.parts.slice(1)] }), 'Please read the attachment.')
+
+})
+
+test('mailParts: a photo with a Content-ID that no HTML shows is an attachment', () => {
+  const p = s.mailParts({ mimeType: 'multipart/mixed', parts: [
+    { mimeType: 'text/plain', body: { data: enc('See the photo') } },
+    { mimeType: 'image/jpeg', filename: 'IMG_0042.jpeg', headers: [{ name: 'Content-ID', value: '<ABC-123>' }, { name: 'Content-Disposition', value: 'inline; filename=IMG_0042.jpeg' }], body: { attachmentId: 'A1', size: 900 } },
+  ] })
+  assert.deepEqual(p.files, [{ name: 'IMG_0042.jpeg', size: 900, mime: 'image/jpeg', id: 'A1' }])
+  assert.deepEqual(p.inline, [])
 })

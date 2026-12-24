@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { compileFunction } = require('node:vm');
-const { uninstallCleanup, windowsHomeFiles, wantsUpdateNow, squirrelEvent, repairMissingShortcuts, refreshInstalledIcon, legacyShortcuts, removeLegacyShortcuts, pickRelease, newer, downloadedBytes, updateExe, loginItem, startupItem, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
+const { uninstallCleanup, windowsHomeFiles, wantsUpdateNow, squirrelEvent, repairMissingShortcuts, refreshInstalledIcon, regDisplayIcon, UNINSTALL_KEY, legacyShortcuts, removeLegacyShortcuts, pickRelease, newer, downloadedBytes, updateExe, loginItem, startupItem, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
 
 test('Windows installer hooks exit before loading normal desktop modules', () => {
   const main = compileFunction(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), ['require', 'process']);
@@ -459,6 +459,40 @@ test('pickMacRelease: the newest release with this architecture\'s Mac zip and f
   assert.equal(pickMacRelease(releases, '0.3.3', undefined, 'x64'), null);
   assert.equal(pickMacRelease(releases, '0.3.2', undefined, 'arm64'), null);
   assert.equal(pickMacRelease(null, '0.0.1'), null);
+});
+
+test('macFallbackChannel: an Intel app on edge reads beta, since edge builds carry only the Apple silicon app', () => {
+  const { macFallbackChannel } = require('./updater.cjs');
+  assert.equal(macFallbackChannel('edge', 'x64'), 'beta');
+  assert.equal(macFallbackChannel('edge', 'arm64'), null);
+  assert.equal(macFallbackChannel('beta', 'x64'), null);
+  assert.equal(macFallbackChannel('stable', 'x64'), null);
+});
+
+test('setup (Mac): an Intel app on edge updates from the newest beta; edge first when it has a newer Intel app', async () => {
+  const { EventEmitter } = require('node:events');
+  const { setup } = require('./updater.cjs');
+  const mac = (a) => [`Taskdesk-darwin-${a}.zip`, `RELEASES-darwin-${a}.json`];
+  const edgeOnlyArm = { tag_name: 'desktop-edge', prerelease: true, body: '<!-- desktop: desktop-v0.6.420 -->', assets: mac('arm64').map((name) => ({ name, size: 10 })) };
+  const beta = { tag_name: 'v0.6.3-beta.1', prerelease: true, body: 'Notes\n\n<!-- desktop: desktop-v0.6.410 -->', assets: [...mac('arm64'), ...mac('x64')].map((name) => ({ name, size: 10 })) };
+  const run = async ({ arch, edge, current = '0.6.400' }) => {
+    const feeds = [];
+    const autoUpdater = Object.assign(new EventEmitter(), { setFeedURL: (o) => feeds.push(o.url), checkForUpdates: () => {}, quitAndInstall: () => {} });
+    const app = { getVersion: () => current, getPath: () => os.tmpdir() };
+    const net = { fetch: async (u) => ({ ok: true, status: 200, headers: new Headers(), json: async () => (u.endsWith('/releases/tags/desktop-edge') ? edge : [beta]) }) };
+    const u = setup({ app, autoUpdater, net, repo: 'o/r', mac: true, arch, isInstalled: true, channel: async () => 'edge', firstAfter: null, every: null, log: () => {} });
+    const state = await u.now();
+    return { state, feeds };
+  };
+  // Intel on edge, edge without an Intel app: the beta's Intel feed.
+  assert.deepEqual(await run({ arch: 'x64', edge: edgeOnlyArm }), { state: 'downloading', feeds: ['https://github.com/o/r/releases/download/v0.6.3-beta.1/RELEASES-darwin-x64.json'] });
+  // Apple silicon on edge stays on edge.
+  assert.deepEqual(await run({ arch: 'arm64', edge: edgeOnlyArm }), { state: 'downloading', feeds: ['https://github.com/o/r/releases/download/desktop-edge/RELEASES-darwin-arm64.json'] });
+  // An edge build with its Intel app (run by hand with `intel`) wins over the older beta.
+  const edgeBoth = { ...edgeOnlyArm, assets: [...mac('arm64'), ...mac('x64')].map((name) => ({ name, size: 10 })) };
+  assert.deepEqual((await run({ arch: 'x64', edge: edgeBoth })).feeds, ['https://github.com/o/r/releases/download/desktop-edge/RELEASES-darwin-x64.json']);
+  // Already at the beta's build: nothing newer anywhere.
+  assert.equal((await run({ arch: 'x64', edge: edgeOnlyArm, current: '0.6.410' })).state, 'latest');
 });
 
 test('the universal bridge: the names apps of the earlier universal releases look for stay in the signing script until 2026-12-20', () => {
@@ -965,20 +999,49 @@ test('refreshInstalledIcon: an install from before the rename gets Dreamshift.ic
     fs.writeFileSync(icon, 'dreamshift');
     const target = path.join(install, 'app.ico');
     fs.writeFileSync(target, 'taskdesk ring');
-    assert.equal(refreshInstalledIcon(icon, { execPath: exe }), true);
+    const named = [];
+    const reg = (p) => named.push(p);
+    assert.equal(refreshInstalledIcon(icon, { execPath: exe, reg }), true);
     assert.equal(fs.readFileSync(target, 'utf8'), 'dreamshift');
     // Already the same: nothing is written again.
-    assert.equal(refreshInstalledIcon(icon, { execPath: exe }), false);
+    assert.equal(refreshInstalledIcon(icon, { execPath: exe, reg }), false);
+    // The Uninstall key is asked to name app.ico on every start of the install, also when the file was right.
+    assert.deepEqual(named, [target, target]);
     // No temp file is left behind.
     assert.deepEqual(fs.readdirSync(install).sort(), ['Update.exe', 'app-0.6.328', 'app.ico']);
     // The zip (no Update.exe next to it) has no Installed apps entry: nothing is written.
     const zipExe = path.join(root, 'zip', 'app-0.6.328', 'Taskdesk.exe');
     fs.mkdirSync(path.dirname(zipExe), { recursive: true });
-    assert.equal(refreshInstalledIcon(icon, { execPath: zipExe }), false);
+    assert.equal(refreshInstalledIcon(icon, { execPath: zipExe, reg }), false);
     assert.equal(fs.existsSync(path.join(root, 'zip', 'app.ico')), false);
+    assert.equal(named.length, 2);
     // A missing icon file never throws.
-    assert.equal(refreshInstalledIcon(path.join(root, 'nope.ico'), { execPath: exe }), false);
+    assert.equal(refreshInstalledIcon(path.join(root, 'nope.ico'), { execPath: exe, reg }), false);
+    // A reg.exe that throws never stops the start either.
+    assert.equal(refreshInstalledIcon(icon, { execPath: exe, reg: () => { throw new Error('no reg.exe'); } }), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('regDisplayIcon: a fresh install whose first start wrote app.ico before Squirrel still gets its Installed apps icon', () => {
+  const calls = [];
+  const fake = (has) => (cmd, args, opts, cb) => {
+    calls.push([cmd, ...args]);
+    assert.equal(opts.windowsHide, true);
+    cb(args[0] === 'query' && !has ? new Error('ERROR: The system was unable to find the specified registry key or value.') : null);
+  };
+  const ico = 'C:\\Users\\alex\\AppData\\Local\\taskdesk\\app.ico';
+  // Squirrel skipped DisplayIcon: it is added.
+  regDisplayIcon(ico, fake(false));
+  assert.deepEqual(calls, [
+    ['reg', 'query', UNINSTALL_KEY, '/v', 'DisplayIcon'],
+    ['reg', 'add', UNINSTALL_KEY, '/v', 'DisplayIcon', '/t', 'REG_SZ', '/d', ico, '/f'],
+  ]);
+  // The key already names one: it is left alone.
+  calls.length = 0;
+  regDisplayIcon(ico, fake(true));
+  assert.deepEqual(calls, [['reg', 'query', UNINSTALL_KEY, '/v', 'DisplayIcon']]);
+  // Squirrel's id, never the product name.
+  assert.match(UNINSTALL_KEY, /\\Uninstall\\taskdesk$/);
 });

@@ -105,7 +105,7 @@ object CareRules {
 
     /** What the last nightly care run did, in one line. `now` in milliseconds. */
     fun nightlyLine(n: CareStatus.Nightly, now: Double = System.currentTimeMillis().toDouble()): String {
-        if (!n.available) return n.why ?: tr("Not on this install")
+        if (!n.available) return n.why?.let { tr(it) } ?: tr("Not on this install")
         if (!n.on) return tr("Off")
         fun whenOf(t: Double): String {
             val h = ((now - t) / 3_600_000).roundToInt()

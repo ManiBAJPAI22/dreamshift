@@ -179,9 +179,12 @@ object PreviewAddress {
 object PreviewSeen {
     /** The newest page when it is newer than the one opened last (and than `since`), else null. */
     fun unseen(previews: List<dev.taskdesk.mobile.api.TaskItem.PreviewRef>, seen: Double?, since: Double): dev.taskdesk.mobile.api.TaskItem.PreviewRef? {
-        val p = previews.firstOrNull() ?: return null
+        val p = newest(previews) ?: return null
         return if (p.at > maxOf(seen ?: 0.0, since)) p else null
     }
+
+    /** The agent's newest page: a page the person opened themselves (`byPerson`, a path tapped in the chat) is no news. */
+    fun newest(previews: List<dev.taskdesk.mobile.api.TaskItem.PreviewRef>): dev.taskdesk.mobile.api.TaskItem.PreviewRef? = previews.firstOrNull { !it.byPerson }
 
     private fun prefs(ctx: android.content.Context) = ctx.applicationContext.getSharedPreferences("previewSeen", 0)
 
@@ -200,6 +203,74 @@ object PreviewSeen {
     fun mark(ctx: android.content.Context, task: String, at: Double) {
         if (at <= (seen(ctx, task) ?: 0.0)) return
         prefs(ctx).edit().putLong("t.$task", at.toLong()).apply()
+    }
+}
+
+/**
+ * A file path in the chat's inline code (web/chatpath.ts `chatPathOf`; the same cases in web/chatpath.cases.json,
+ * ChatPathTest): a tap opens it in the local browser (POST /api/tasks/<id>/open-path, server/openpath.ts). Markdown gives
+ * such code a link of [SCHEME]; ChatScreen's `openLink` asks the server. The iPhone has the same (`ChatPath`).
+ */
+object ChatPath {
+    data class Hit(val path: String, val line: Int? = null)
+    const val SCHEME = "dreamshift-path"
+
+    private val group = Regex("""^\([A-Za-z0-9_.-]+\)[A-Za-z0-9_.-]*$""")
+    private val shellChar = Regex("""[<>|"'`*?{}()$;,\\]""")
+    private val dollarName = Regex("""\$(?=[A-Za-z_])""")
+    private val url = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://""")
+    private val lineTail = Regex("""^(.*?)(?::(\d+)(?:-\d+)?)?(?::\d+)?$""")
+    private val named = Regex("""^[^.].*\.[A-Za-z0-9]{1,10}$""")
+    private val dotName = Regex("""^\.[A-Za-z0-9][A-Za-z0-9_.-]*$""")
+    private val known = Regex("""^(Makefile|Dockerfile|LICENSE|README|Procfile|Gemfile)$""")
+    private val version = Regex("""^v?\d+(\.\d+)+$""")
+    private val single = Regex("""^[^.]{2,}.*\.[A-Za-z]{1,5}$""")
+    private val domain = Regex("""\.(com|org|net|edu|gov|de|io|dev|ai|co|me|eu|id|us|uk|fr|ch|at|nl)$""", RegexOption.IGNORE_CASE)
+
+    /** A path part that is a shell word or a call, not a name (route folders like "(marketing)" stay). */
+    fun unfit(part: String): Boolean {
+        val name = if (group.matches(part)) part.replace("(", "").replace(")", "") else part
+        return shellChar.containsMatchIn(dollarName.replace(name, ""))
+    }
+
+    fun of(text: String): Hit? {
+        var s = text.trim()
+        if (s.isEmpty() || s.length > 500 || s.any { it.isWhitespace() }) return null
+        if (s.lowercase().startsWith("file://")) {
+            s = s.substring(7).let { if (it.lowercase().startsWith("localhost/")) it.substring(9) else it }
+            s = decode(s) ?: return null
+        } else if (url.containsMatchIn(s)) return null
+        val m = lineTail.matchEntire(s) ?: return null
+        var p = m.groupValues[1]
+        val line = m.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull()
+        if (p.startsWith("./")) p = p.substring(2)
+        if (p.isEmpty() || ':' in p || p.startsWith("//") || p.startsWith("$") || (p.startsWith("~") && !p.startsWith("~/"))) return null
+        val home = p.startsWith("~/")
+        val abs = p.startsWith("/")
+        val body = if (home) p.substring(2) else if (abs) p.substring(1) else p
+        val folder = body.endsWith("/")
+        val parts = (if (folder) body.dropLast(1) else body).split("/")
+        if (parts.any { it.isEmpty() || it == "." || it == ".." } || parts.any { unfit(it) }) return null
+        // A folder: only with its full path ("~/site/", "/tmp/out/").
+        if (folder) return if ((abs || home) && line == null) Hit(p) else null
+        val last = parts.last()
+        if (!named.matches(last) && !dotName.matches(last) && !known.matches(last)) return null
+        if (parts.size == 1 && !abs && !home) {
+            if (version.matches(last)) return null
+            if (line == null && (!single.matches(last) || domain.containsMatchIn(last))) return null
+        }
+        return Hit(p, line)
+    }
+
+    /** Percent-decoding as JavaScript's decodeURIComponent (a "+" stays a "+"); null when it is broken. */
+    private fun decode(s: String): String? = runCatching { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrNull()
+
+    /** The link Markdown puts on such inline code (`dreamshift-path:open?p=<path>`), and the path back from it. */
+    fun link(path: String): String = "$SCHEME:open?p=" + java.net.URLEncoder.encode(path, "UTF-8").replace("+", "%20")
+
+    fun pathOf(url: String): String? {
+        if (!url.startsWith("$SCHEME:open?p=")) return null
+        return decode(url.substring("$SCHEME:open?p=".length))
     }
 }
 

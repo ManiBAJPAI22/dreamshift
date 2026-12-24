@@ -137,12 +137,21 @@ test('review follow-ups: another task\'s agent, a second Send, a closed card', a
   const foreign = await callApi(agentOf(other.id), 'POST', '/api/bug-reports/offer', { task: t.id, kind: 'bug', title: 'T', text: 'B' });
   assert.equal(foreign.status, 403, 'another task\'s agent puts no card into this task');
   assert.equal(draftCard(t.id), undefined);
+  const summary = await callApi(agentOf(other.id), 'POST', '/api/bug-reports/offer', { task: t.id, summary: 'The login page loops.' });
+  assert.equal(summary.status, 403, 'nor an offer card with a summary');
   await callApi(agentOf(t.id), 'POST', '/api/bug-reports/offer', { task: 'self', kind: 'bug', title: 'T', text: 'B' });
   const card = draftCard(t.id)!;
   store.patchEvent(t.id, card.id, { answered: true, closed: 'Replaced by a newer card.' });
   const late = await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/reply`, { text: 'report-send', askId: card.id });
   assert.equal(late.status, 409, 'a closed card posts nothing and sends nothing to the agent');
   assert.equal(br.getStored(card.report!)?.status, 'offered');
+});
+
+test('an orchestrator summary is cut at 500 characters without half an emoji', async () => {
+  const t = store.createTask({ prompt: 'w', cwd: dir, model: 'opus' });
+  await callApi(agentOf(t.id), 'POST', '/api/bug-reports/offer', { task: 'self', summary: `${'s'.repeat(499)}\u{1F600}tail` });
+  const card = store.getEvents(t.id).find((e): e is Ask => e.kind === 'ask' && e.proposal?.kind === 'bug')!;
+  assert.equal(br.getStored(card.proposal?.kind === 'bug' ? card.proposal.report : '')?.report.summary, 's'.repeat(499));
 });
 
 test('an offered report goes to GitHub once: the report dialog twice at once, a retry, then the card', async () => {

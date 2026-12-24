@@ -20,6 +20,7 @@ import { ago } from "./md.tsx";
 import { NEW_SECRET, OPEN_SECRET, takePendingSecret } from "./secretlink.tsx";
 import { checkNote, matches, partOf, sortSecrets, usedLabel } from "./secretlist.ts";
 import { useT } from "./i18n.ts";
+import { firstChar } from "./team.ts";
 import { useConfirm } from "./ConfirmDialog.tsx";
 import { I } from "./icons.tsx";
 
@@ -184,7 +185,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
       )}
       <div className={`sec-split ${wide && detail ? "with-detail" : ""}`}>
         <div className="sec-list">
-          <SearchField ref={filterRef} className="sec-filter" size="sm" value={q} onChange={setQ} placeholder={tr("Search API keys")} shortcut="/" />
+          <SearchField ref={filterRef} size="sm" value={q} onChange={setQ} placeholder={tr("Search API keys")} shortcut="/" />
           {!page && !error && (
             <div className="mgroup">
               <SkeletonRows variant="settings" rows={4} label={tr("Loading…")} leading="icon" trailing="value" />
@@ -193,7 +194,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
           {!wide && creating && detail}
           {page && page.secrets.length === 0 && !creating && (
             <div className="mgroup">
-              <div className="mrow muted">{tr("No keys yet. Agents store keys here with “taskdesk secret set”, and connectors ask for theirs.")}</div>
+              <div className="mrow muted">{tr("No keys yet. Agents store keys here with “dreamshift secret set”, and connectors ask for theirs.")}</div>
             </div>
           )}
           {page && rows.length === 0 && page.secrets.length > 0 && <SearchEmpty query={q} things={tr("API keys")} onClear={() => {
@@ -217,7 +218,7 @@ export function SecretsPage({ flash, onSection }: { flash: (text: string) => voi
                       <div key={r.id} className={`sec-item ${on ? "on" : ""}`}>
                         <Button variant="ghost" className="sec-row" aria-expanded={on} onClick={() => (setOpen(on ? null : r.id), setCreating(false))}>
                           <span className="sec-mark" aria-hidden>
-                            {(r.title || r.name).charAt(0).toUpperCase()}
+                            {firstChar(r.title || r.name).toUpperCase()}
                           </span>
                           <span className="sec-names">
                             <span className={`sec-title ${r.title && r.title !== r.name ? "" : "mono"}`}><Highlight text={r.title || r.name} query={q} /></span>
@@ -355,7 +356,7 @@ function SecretDetail({ row: r, page, wide, flash, reload, onClose, onSection }:
     <div className={`sec-detail ${wide ? "" : "inline"} td-enter`} role="group" aria-label={r.name}>
       <div className="sec-detail-head">
         <span className="sec-mark" aria-hidden>
-          {(r.title || r.name).charAt(0).toUpperCase()}
+          {firstChar(r.title || r.name).toUpperCase()}
         </span>
         <span className="sec-names">
           <span className="sec-detail-title">{r.title !== r.name ? r.title : r.name}</span>

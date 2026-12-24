@@ -146,6 +146,10 @@ test('the list: Claude and GitHub are guides, never copied; parts without the co
   // Ready here: the guides say so instead.
   const ready = partsOf(base, here({ github: 'alex' }));
   assert.equal(ready.find((x) => x.id === 'claude')?.here, true);
+  // Any ready provider counts, not only Claude: the row is "AI account" and names the ready ones.
+  const router = partsOf(base, here({ model: { ready: true, which: ['OpenRouter'] } })).find((x) => x.id === 'claude')!;
+  assert.equal(router.title, 'AI account');
+  assert.equal(router.detail, 'Ready here: OpenRouter');
   assert.equal(ready.find((x) => x.id === 'github')?.guide, undefined);
   // Windows: no command line there; the scan's `winkit` line names Claude's servers and memory notes instead
   // (server/ps, kit/lib/wincomputer.mjs). A password file goes through Settings › Passwords and keys.

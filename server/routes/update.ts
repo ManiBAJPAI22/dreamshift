@@ -33,13 +33,13 @@ import { channelOf, computerChannel, readRequest, requestUpdate, serverUpdate, s
 import { followChannel } from '../channelfollow.ts';
 import { versionInfo } from '../serverversion.ts';
 import { dictationRequest, proposeDictation, requestDictation, serverDictation } from '../serverdictation.ts';
-import { PERSON_ONLY, SECURITY_ACTIONS, proposeSecurity, requestSecurity, securityRequest, serverSecurity, type SecurityAction } from '../serversecurity.ts';
+import { PERSON_ONLY, SECURITY_ACTIONS, byHandNote, personActionsInApp, proposeSecurity, requestSecurity, securityRequest, serverSecurity, type SecurityAction } from '../serversecurity.ts';
 import { PERSON_ONLY_ACTIONS, actionRequest, actionResult, applyGuardSettings, guardInstalled, guardOverview, proposeGuardAction, proposeGuardMode, readScan, requestAction, settingsPatch } from '../securityguard.ts';
 import { knownBuilds, phoneChannels, trackReport, type Platform, type Source } from '../track.ts';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { noteDevice, seenDevices, type SeenDevice } from '../devices.ts';
+import { noteDevice, seenDevices, thisComputerChannel, type SeenDevice } from '../devices.ts';
 
 /** The origin of the running checkout (its own repository, so a fork compares against itself). */
 function originOf(): string | null {
@@ -60,7 +60,7 @@ export function register(router: Router) {
       return json(res, 200, { mode: isServer() ? 'server' : 'mac', ...(desktopService() ? { desktop: true } : {}), ...(channel ? { channel } : {}), ...versionInfo(channel ?? (isServer() ? undefined : 'edge')) });
     }
     if (parts[1] === 'track' && parts.length === 2 && method === 'GET') {
-      const server = (isServer() ? serverUpdate().channel : computerChannel()) ?? 'edge';
+      const server = isServer() ? (serverUpdate().channel ?? 'edge') : thisComputerChannel(ctx.person);
       const platform = url.searchParams.get('platform') === 'android' ? 'android' : url.searchParams.get('platform') === 'ios' ? 'ios' : null;
       const build = Number(url.searchParams.get('build'));
       const src = url.searchParams.get('source');
@@ -82,7 +82,7 @@ export function register(router: Router) {
         name: os.hostname().replace(/\.local$/, ''),
         ...(v.version ? { version: v.version } : {}),
         ...(v.commit ? { commit: v.commit.slice(0, 7) } : {}),
-        channel: (isServer() ? serverUpdate().channel : computerChannel()) ?? 'edge',
+        channel: isServer() ? (serverUpdate().channel ?? 'edge') : thisComputerChannel(ctx.person),
         at: Date.now(),
       };
       return json(res, 200, { devices: [self, ...seenDevices(ctx.person)] });
@@ -157,6 +157,8 @@ export function register(router: Router) {
         if (!agentTask || agentTask === LOCAL_AGENT || !getTask(agentTask)) return json(res, 403, { error: 'Only the person closes or opens SSH.' });
         return json(res, 202, { asked: true, note: proposeSecurity(agentTask, a as SecurityAction) });
       }
+      // A single-user server: root does not take these from the app (its agents could write the request too).
+      if (PERSON_ONLY.includes(a as SecurityAction) && !personActionsInApp()) return json(res, 409, { error: byHandNote(a as SecurityAction) });
       if (!serverSecurity().installed) {
         return json(res, 409, { error: 'The security hardening is not set up on this server yet. It comes with the next update (Settings › Maintenance › Server updates › Update now), or run once as root: sudo /opt/taskdesk-deploy/scripts/server/secure.sh apply' });
       }

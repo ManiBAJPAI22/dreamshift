@@ -458,6 +458,15 @@ function pickMacRelease(releases, current, repo = REPO, arch = process.arch) {
 }
 
 /**
+ * The channel an Intel Mac app reads when its own has no newer Intel app, else null. Edge builds carry only the Apple
+ * silicon app (desktop-release.yml); the Intel app is built when a promotion puts a build on beta or stable
+ * (desktop-channel.yml). So an Intel app on edge takes the newest beta (or release) instead of standing still.
+ */
+function macFallbackChannel(channel, arch = process.arch) {
+  return channel === 'edge' && arch !== 'arm64' ? 'beta' : null;
+}
+
+/**
  * How much of version `version`'s package Squirrel has downloaded so far: the biggest .nupkg of that version in the
  * install's packages\ folder (it writes the file there while it downloads). `entries`: [{name, size}].
  */
@@ -489,10 +498,16 @@ function updateExe(execPath = process.execPath) {
  * there when the file there differs. Only in a Squirrel install; returns true when it wrote the file; never throws.
  * Remove after 2027-06-30 with legacyShortcuts.
  */
-function refreshInstalledIcon(iconFile, { execPath = process.execPath, exists = fs.existsSync, fsx = fs } = {}) {
+function refreshInstalledIcon(iconFile, { execPath = process.execPath, exists = fs.existsSync, fsx = fs, reg = regDisplayIcon } = {}) {
   try {
     if (!windowsIdentity(execPath, exists).installed) return false;
     const target = path.join(path.dirname(updateExe(execPath)), 'app.ico');
+    // Squirrel names the icon in the Uninstall key only when it downloads app.ico itself, and it skips that when the
+    // file is already there. A fresh install's first start (--squirrel-firstrun, before Squirrel writes the key) put
+    // the file there first, so Installed apps showed a blank icon: the key gets its DisplayIcon from here too.
+    try {
+      reg(target);
+    } catch {}
     const want = fsx.readFileSync(iconFile);
     let have = null;
     try {
@@ -507,6 +522,21 @@ function refreshInstalledIcon(iconFile, { execPath = process.execPath, exists = 
   } catch {
     return false;
   }
+}
+
+/** Squirrel's Uninstall key (its id `taskdesk`, never renamed: build-desktop.mjs). */
+const UNINSTALL_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\taskdesk';
+
+/**
+ * Names `icon` as the Uninstall key's DisplayIcon when the key has none (refreshInstalledIcon). In the background,
+ * through reg.exe: a start never waits for it, and a failure only leaves the icon as it was.
+ */
+function regDisplayIcon(icon, run = require('node:child_process').execFile) {
+  const opts = { windowsHide: true, timeout: 10_000 };
+  run('reg', ['query', UNINSTALL_KEY, '/v', 'DisplayIcon'], opts, (err) => {
+    if (!err) return;
+    run('reg', ['add', UNINSTALL_KEY, '/v', 'DisplayIcon', '/t', 'REG_SZ', '/d', icon, '/f'], opts, () => {});
+  });
 }
 
 /**
@@ -768,7 +798,7 @@ function handleSquirrelEvent(app, argv = process.argv) {
  * The updater of the installed Windows app. `state()`: idle | checking | downloading | ready | latest | error | off.
  * `now()` checks at once and, once the new version is downloaded, restarts into it.
  */
-function setup({ app, autoUpdater, net, log = () => {}, onChange = () => {}, onProgress = () => {}, repo = REPO, mac = false, channel = null, beforeInstall = () => {}, installFailed = () => {}, isInstalled = null, every = EVERY, firstAfter = 60_000 }) {
+function setup({ app, autoUpdater, net, log = () => {}, onChange = () => {}, onProgress = () => {}, repo = REPO, mac = false, arch = process.arch, channel = null, beforeInstall = () => {}, installFailed = () => {}, isInstalled = null, every = EVERY, firstAfter = 60_000 }) {
   // beforeInstall: called right before the app quits to install (Electron closes the windows before before-quit, and
   // nothing may start the app again from then on: main.cjs quitGuard, mesh.portPlan). installFailed: the updater
   // reported an error after that, so no quit follows and the app goes on (quitguard.cjs cancel).
@@ -851,7 +881,12 @@ function setup({ app, autoUpdater, net, log = () => {}, onChange = () => {}, onP
     busy = true;
     set('checking');
     try {
-      const pick = (mac ? pickMacRelease : pickRelease)(await releases(await channel()), app.getVersion(), repo);
+      const pickOn = async (c) => (mac ? pickMacRelease(await releases(c), app.getVersion(), repo, arch) : pickRelease(await releases(c), app.getVersion(), repo));
+      const ch = await channel();
+      let pick = await pickOn(ch);
+      // An Intel Mac app on edge, which has only the Apple silicon app: the newest beta (macFallbackChannel).
+      const fallback = mac ? macFallbackChannel(ch, arch) : null;
+      if (!pick && fallback) pick = await pickOn(fallback);
       if (!pick) {
         busy = false;
         installWhenReady = false; // an Update Now pressed while this check ran ends here too
@@ -1104,4 +1139,4 @@ function setupLinux({ app, net, shell, kind, appImage = process.env.APPIMAGE, re
   };
 }
 
-module.exports = { buildOf, EDGE_TAG, LEGACY_UNTIL, uninstallCleanup, windowsHomeFiles, wantsUpdateNow, shownOf, channelOf, channelFile, updateChannel, setUpdateChannel, startChannel, firstChannel, ownChannel, pointerTag, isHotfixRelease, releaseSource, squirrelEvent, repairMissingShortcuts, refreshInstalledIcon, legacyShortcuts, removeLegacyShortcuts, pickRelease, pickMacRelease, macAssets, MAC_ZIP, MAC_FEED, newer, downloadedBytes, updateExe, loginItem, startupItem, windowsIdentity, handleSquirrelEvent, setup, linuxAsset, pickLinuxRelease, parseSums, swapAppImage, setupLinux, REPO, SQUIRREL_ID };
+module.exports = { buildOf, EDGE_TAG, LEGACY_UNTIL, uninstallCleanup, windowsHomeFiles, wantsUpdateNow, shownOf, channelOf, channelFile, updateChannel, setUpdateChannel, startChannel, firstChannel, ownChannel, pointerTag, isHotfixRelease, releaseSource, squirrelEvent, repairMissingShortcuts, refreshInstalledIcon, regDisplayIcon, UNINSTALL_KEY, legacyShortcuts, removeLegacyShortcuts, pickRelease, pickMacRelease, macAssets, macFallbackChannel, MAC_ZIP, MAC_FEED, newer, downloadedBytes, updateExe, loginItem, startupItem, windowsIdentity, handleSquirrelEvent, setup, linuxAsset, pickLinuxRelease, parseSums, swapAppImage, setupLinux, REPO, SQUIRREL_ID };

@@ -64,7 +64,10 @@ class MeshNodeTest {
     }
 
     @After
-    fun tearDown() { dir.deleteRecursively() }
+    fun tearDown() {
+        MeshNode.current = { null }
+        dir.deleteRecursively()
+    }
 
     @Test
     fun startsOnceAndKeepsTheKeyOutOfLaterStarts() = runBlocking {
@@ -88,6 +91,37 @@ class MeshNodeTest {
         assertEquals(1, fake.stops)
         assertEquals(2, fake.starts.size)
         assertTrue(MeshNode.stateDir(dir, a) != MeshNode.stateDir(dir, b))
+    }
+
+    @Test
+    fun onlyTheCurrentServerStartsWhileInFront() {
+        // The rule (the same as iOS's MeshNet.mayStart).
+        assertTrue(MeshNode.mayStart(a, current = a, inFront = true, takeOver = false))
+        assertFalse(MeshNode.mayStart(b, current = a, inFront = true, takeOver = false))
+        assertTrue(MeshNode.mayStart(b, current = a, inFront = true, takeOver = true))
+        assertTrue(MeshNode.mayStart(b, current = a, inFront = false, takeOver = false))
+        assertTrue(MeshNode.mayStart(b, current = null, inFront = true, takeOver = false))
+    }
+
+    @Test
+    fun aRequestOfAnotherServerDoesNotEndTheCurrentNode() = runBlocking {
+        MeshNode.ensure(b, "kb") // b has its keys from an earlier pairing
+        MeshNode.ensure(a, "ka")
+        val stops = fake.stops
+        MeshNode.current = { a }
+        MeshNode.setForeground(true, null)
+        // A view or loop that still holds b (the server the app was on before): it fails, a keeps running.
+        try {
+            MeshNode.ensure(b, null)
+            fail("another server's request ended the current server's node")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("another server is open"))
+        }
+        assertEquals(stops, fake.stops)
+        assertNotNull(MeshNode.secretFor(a))
+        // A join (takeOver) still takes over.
+        MeshNode.ensure(b, null, takeOver = true)
+        assertNotNull(MeshNode.secretFor(b))
     }
 
     @Test
@@ -367,5 +401,17 @@ class MeshNodeTest {
             srv.close()
             worker.join(500)
         }
+    }
+
+    /** An invite link that expired or was used already reads in plain words (as on the iPhone, MeshNetTests). */
+    @Test
+    fun joinProblemNamesAnExpiredOrUsedLink() {
+        assertEquals("the invite link has expired. Make a new one on a device that is already connected",
+            MeshNode.joinProblem("meshclient: joining the mesh: tsnet.Up: backend: authkey expired"))
+        assertEquals("the invite link was used already. Make a new one on a device that is already connected",
+            MeshNode.joinProblem("meshclient: joining the mesh: tsnet.Up: backend: AuthKey has already been used"))
+        assertEquals("meshclient: joining the mesh: context deadline exceeded",
+            MeshNode.joinProblem("meshclient: joining the mesh: context deadline exceeded"))
+        assertNull(MeshNode.joinProblem(null))
     }
 }

@@ -58,7 +58,13 @@ final class Store: ObservableObject {
     /// The server could not be reached on the last try: the app is view-only (the cached list and chats show,
     /// nothing can be sent or changed) until a list comes in again. Same rule on the Mac (web App.tsx `connected`).
     @Published private(set) var offline = false {
-        didSet { API.viewOnly = offline }
+        didSet {
+            API.viewOnly = offline
+            // While the service restarts (it said so on the push stream) the offline note says so calmly.
+            RestartNotice.outage(offline)
+            // Online again: the replies that did not get through may go out once more (MessageOutbox).
+            if oldValue, !offline { MessageOutbox.shared.connectionBack() }
+        }
     }
     /// Where agents can run (from the Mac); loaded when needed.
     @Published var places: [PlaceItem] = []
@@ -111,6 +117,7 @@ final class Store: ObservableObject {
 
     init() {
         Store.live = self
+        MessageOutbox.shared.watch()
         loadSaved()
         removedObserver = NotificationCenter.default.addObserver(forName: MeshNet.removed, object: nil, queue: .main) { [weak self] note in
             guard let id = note.userInfo?["serverId"] as? String else { return }
@@ -119,21 +126,41 @@ final class Store: ObservableObject {
     }
 
     /// The list as last loaded (ListCache), so the app opens on it, also after iOS ended it in the background. Read
-    /// and decoded off the main thread (a long list took a noticeable moment before the first frame); until it is in,
-    /// the list shows its shadow rows (`fetched` is false), as before the first load.
+    /// and decoded off the main thread (a long list took a noticeable moment before the first frame). While it is read
+    /// (`restoring`, at most `restoreHold`) the list stays empty on the page's background, as the launch screen was:
+    /// the first rows a person sees are the saved ones, not shadow rows that turn into them a moment later. Only a
+    /// read that takes longer, or no saved list, shows the shadow rows (`fetched` is false), as before the first load.
     private func loadSaved() {
-        guard let p = pairing, !p.isDemo else { return }
+        guard let p = pairing, !p.isDemo, ListCache.exists else { return }
         let key = p.label
+        restoring = true
+        Task { [weak self] in
+            try? await Task.sleep(for: Store.restoreHold)
+            if self?.restoring == true { self?.restoring = false }
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let saved = ListCache.load(for: key)
+            let saved = Perf.interval("list cache read") { ListCache.load(for: key) }
             await self?.takeSaved(saved, key: key)
         }
     }
 
+    /// The saved list is being read at the start (`loadSaved`): the list shows neither rows nor shadow rows yet.
+    @Published private(set) var restoring = false
+    /// The longest the list waits for the saved list before it shows shadow rows (a long list on an older phone).
+    nonisolated static let restoreHold: Duration = .milliseconds(400)
+
     /// The saved list, unless a list from the server came in first (it is newer) or the pairing changed meanwhile.
+    /// With the ETag it was saved with, the first load after the start asks only for what changed since (a 304 or a
+    /// delta, `jsonListBy`), not the whole list again. The ETag names the server's text of exactly that list, so an
+    /// unchanged list is current however old the copy is.
     private func takeSaved(_ saved: ListCache.Saved?, key: String) {
+        defer { if restoring { restoring = false } }
         guard let saved, pairing?.label == key, !fetched, listEtag == nil else { return }
         server = saved.tasks
+        if let tag = saved.etag {
+            listEtag = tag
+            listed = saved.tasks
+        }
         if listAt == nil { listAt = saved.at }
         // Who the app acted as when it saved the list: the list opens on Mine at once, not on everyone's tasks.
         if me == nil, let m = saved.me { me = m; Host.isServer = m.multiplayer; Host.person = m.multiplayer ? m.person : nil }
@@ -216,9 +243,19 @@ final class Store: ObservableObject {
     /// The admins' Dreamshift network notice closed (ServerInfo.meshNotice): the missing-network one until the app
     /// starts again, the "switched" one for good, on every app (POST /api/mesh/switch-seen).
     @Published var meshNoticeClosed = false
-    var shownMeshNotice: ServerInfo.MeshNotice? { meshNoticeClosed ? nil : ServerInfo.meshNotice(me?.meshSwitch) }
+    /// A shared server's one-time notice closed (ServerInfo.sharedChatsNotice): for good, on every app.
+    @Published var sharedNoticeClosed = false
+    private var meshShown: ServerInfo.MeshNotice? { meshNoticeClosed ? nil : ServerInfo.meshNotice(me?.meshSwitch) }
+    /// The network notice, else a shared server's one-time notice, in the same place (web App.tsx).
+    var shownMeshNotice: ServerInfo.MeshNotice? { meshShown ?? (sharedNoticeClosed ? nil : ServerInfo.sharedChatsNotice(me?.sharedChats)) }
 
     func closeMeshNotice() {
+        if meshShown == nil {
+            sharedNoticeClosed = true
+            guard let api else { return }
+            Task { try? await api.sharedChatsSeen(); await loadMe() }
+            return
+        }
         meshNoticeClosed = true
         guard me?.meshSwitch?.state == "switched", let api else { return }
         Task { try? await api.meshSwitchSeen(); await loadMe() }
@@ -402,6 +439,8 @@ final class Store: ObservableObject {
         if !p.isDemo, let api { Task { await PwShared.sendSaves(api) } }
         // The push stream reads the new server (LiveStream.swift).
         if timer != nil { stream.restart(api) }
+        // The first real server is the moment to ask for notifications (once; iOS keeps the answer), then register.
+        if !p.isDemo { Push.shared.start() }
         Task { await loadMe(); await refresh(); if !p.isDemo { await Push.shared.send() } }
     }
 
@@ -426,6 +465,7 @@ final class Store: ObservableObject {
         loaded = false
         fetched = false
         listIn = false
+        if restoring { restoring = false }
     }
 
     /// Pairs with any Dreamshift code: a phone code at once (`pair`), a computer's join code (`needsToken`) after the
@@ -540,7 +580,11 @@ final class Store: ObservableObject {
             // Another server became current while this one answered: its answer is not for the screen.
             guard pairing == api.pairing else { return }
             me = m
-            if let p = pairing, !p.isDemo, !server.isEmpty { ListCache.save(server, for: p.label, me: m) }
+            // The list the ETag names with it (a list the server sent), else the one on screen without an ETag.
+            if let p = pairing, !p.isDemo, !server.isEmpty {
+                if let listed, let tag = listEtag { ListCache.save(listed, for: p.label, me: m, etag: tag) } else { ListCache.save(server, for: p.label, me: m) }
+            }
+            if let p = pairing, !p.isDemo, let hub = m.hub, Servers.rename(p.id, to: hub) { servers = Servers.all }
             if let l = m.language, let lang = Lang(rawValue: l) { L10n.shared.set(lang) }
             Host.isServer = m.multiplayer
             Host.person = m.multiplayer ? m.person : nil
@@ -612,13 +656,16 @@ final class Store: ObservableObject {
                 await self.refresh()
             }
         }
-        stream.onList = { [weak self] in Task { @MainActor in await self?.refresh(full: false) } }
+        stream.onList = { [weak self] change in Task { @MainActor in await self?.streamList(change) } }
+        stream.listEtag = { [weak self] in self?.listed == nil ? nil : self?.listEtag }
         stream.start(api, front: true)
         if !quick {
             // What the app knew before it went away is old: sends wait for the connection (API.perform) instead of
             // being refused as view only, until a list load that waited and failed says the server is really away.
             if offline { offline = false }
         }
+        // The app came to the front: the replies that did not get through may go out once more (MessageOutbox).
+        MessageOutbox.shared.connectionBack()
         if network == nil {
             network = NotificationCenter.default.addObserver(forName: MeshNet.changed, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in await self?.afterNetworkChange() }
@@ -630,7 +677,9 @@ final class Store: ObservableObject {
         #if DEBUG
         if UserDefaults.standard.string(forKey: "demoPair") != nil { return } // walkthroughs: no permission prompt
         #endif
-        if pairing?.isDemo == true { return } // the demo sends no notifications
+        // Only with a real server: the demo sends no notifications, and the setup screens (no server yet) must not open
+        // with iOS's notification prompt; `connect` asks once a server is paired (as Android does, MainActivity).
+        guard pairing?.isDemo == false else { return }
         Push.shared.start()
     }
 
@@ -661,7 +710,7 @@ final class Store: ObservableObject {
         for wait in [0.3, 1, 1.5, 2, 3] {
             try? await Task.sleep(for: .seconds(wait))
             guard timer != nil else { return }
-            if await refresh(), !offline { return }
+            if await refresh(), !offline { MessageOutbox.shared.connectionBack(); return }
         }
     }
 
@@ -674,6 +723,39 @@ final class Store: ObservableObject {
             if await refresh(), !updating { return }
         }
         updating = false
+    }
+
+    /// The list as the server sent it, with the ETag that names it (a 200, or a change of the push stream).
+    private func takeList(_ list: [TaskItem], etag: String?, api: API) {
+        // The ETag and the list it names, together and only from a 200 (as on Android, where loads overlap).
+        listEtag = etag
+        listed = list
+        server = Store.mergeLoaded(server, list)
+        if let p = pairing, !p.isDemo { ListCache.save(list, for: p.label, me: me, etag: etag); touchedAt = Date() }
+        listIn = true
+        withAnimation(.snappy) { markFetched(); publish() }
+        ChatCache.prefetch(list, api: api)
+    }
+
+    /// The push stream's `tasks`: a change that starts from the list the app has goes onto it at once, without a
+    /// request (`ListChange`, server/mobilestream.ts). Anything else (no change inline, another list, a load on its
+    /// way) loads the list as before.
+    func streamList(_ change: ListChange?) async {
+        guard let change, let api, let have = listed, let tag = listEtag, Store.takesChange(change, etag: tag, loading: inFlight) else {
+            await refresh(full: false)
+            return
+        }
+        takeList(Store.applying(change.delta, to: have), etag: change.etag, api: api)
+        if error != nil { error = nil }
+        if offline { offline = false }
+        listAt = Date()
+        if !loaded { loaded = true }
+    }
+
+    /// Whether a change of the stream goes onto the list the app has: only onto exactly the list it starts from, and
+    /// not while a load is on its way (its answer would put another list next to it).
+    nonisolated static func takesChange(_ c: ListChange, etag: String, loading: Bool) -> Bool {
+        !loading && ListChange.same(c.from, etag)
     }
 
     private var inFlight = false
@@ -704,14 +786,7 @@ final class Store: ObservableObject {
             // Another server became current while this list loaded (Servers.swift): it is not the list on screen.
             guard pairing == api.pairing else { return false }
             if let list = got.tasks {
-                // The ETag and the list it names, together and only from a 200 (as on Android, where loads overlap).
-                listEtag = got.etag
-                listed = list
-                server = Store.mergeLoaded(server, list)
-                if let p = pairing, !p.isDemo { ListCache.save(list, for: p.label, me: me); touchedAt = Date() }
-                listIn = true
-                withAnimation(.snappy) { markFetched(); publish() }
-                ChatCache.prefetch(list, api: api)
+                takeList(list, etag: got.etag, api: api)
                 changed = true
             } else if localExpired() {
                 // A local change older than `keep` goes also while the list stays the same (a 304 publishes nothing).
@@ -1358,7 +1433,9 @@ final class Store: ObservableObject {
 /// the time it was last current (`touch`: a 304 means the list is still right). One list, for the paired Dreamshift.
 enum ListCache {
     /// `me`: who the app acted as (nil in a file from before it), so the next start filters Mine before /api/me answers.
-    struct Saved: Codable { var key: String; var at: Date; var tasks: [TaskItem]; var me: Me? }
+    /// `etag`: the server's ETag of exactly `tasks` (nil in a file from before it, or a list the app put together): the
+    /// first load after a start sends it and gets a 304 or only what changed (Store.takeSaved).
+    struct Saved: Codable { var key: String; var at: Date; var tasks: [TaskItem]; var me: Me?; var etag: String? }
     private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("task-list.json")
     private static let atKey = "listCacheAt"
     /// Saves and the clear in order: a save queued before `clear()` never writes the list of the server before after it.
@@ -1371,8 +1448,11 @@ enum ListCache {
         return s
     }
 
-    static func save(_ tasks: [TaskItem], for key: String, me: Me? = nil) {
-        let s = Saved(key: key, at: Date(), tasks: tasks, me: me), url = file
+    /// A saved list is there (any server's: `load` checks the key). Cheap, for the start (Store.loadSaved).
+    static var exists: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    static func save(_ tasks: [TaskItem], for key: String, me: Me? = nil, etag: String? = nil) {
+        let s = Saved(key: key, at: Date(), tasks: tasks, me: me, etag: etag), url = file
         disk.async {
             guard let data = try? JSONEncoder().encode(s) else { return }
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

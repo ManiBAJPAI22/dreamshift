@@ -19,7 +19,6 @@ What a phone leaves out, and why (`PHONE_WHY` in `web/setupflow.ts`):
 
 - **P0, the keyboard demo**: it teaches the desktop app's keys; a phone has no keyboard. After the join the phone starts at
   P1, the name.
-- **Only on this computer** on S1: agents cannot run on a phone.
 - **P4 Bring your work, P5 computer use, P6 the macOS permissions**: they are about a computer. The setup checklist
   shows their reason and a join code for the desktop app.
 - **ChatGPT and Google Gemini on P2**: their sign-in runs in a terminal on the server, which the phone has not. The
@@ -35,11 +34,13 @@ What only a phone has: **Try the demo** below S1, and on J1 the invite link can 
 - **S2** the hosting companies Dreamshift rents at (Hetzner in Europe, DigitalOcean elsewhere first) and Another
   hosting company (S6). **S3** the company's API key (pasted, sent once to the engine), or Create the server by hand
   instead (S7). **S4** location and size, Rent server for {price}/month: it cannot be undone, Back does not lead behind it.
-- **S6** the other hosting companies (each with its setup text) or Let my coding agent do it (S9). **S7** the steps at
+- **S6** the other hosting companies (each with its setup text) or Let my AI agent do it (S9). **S7** the steps at
   that company with its setup text; at Hostinger also “Let Dreamshift set it up with an API key” (S3 for a VPS bought
-  there). **S8** the one command. **S9** the prompt for a coding agent. These four start the engine's setup watch
+  there). **S8** the one command. **S9** the prompt for an AI agent. These four start the engine's setup watch
   (`setupStart`) and move on to S5 by themselves once the server reports.
-- **S5** the install, live; Connect to my server asks once (“Connect to your new server?”) and joins. **J1** the invite
+- **S5** the install, live; a server the phone created (Create my server) joins by itself once its invite link is there
+  (`joinsAtOnce` in `electron/setupwatch.cjs`); any other setup's Connect to my server asks once (“Connect to your new
+  server?”) and joins. **J1** the invite
   link, pasted or scanned.
 
 A setup that already runs opens at S5 (the app was closed). Back is on every screen that has a screen before it.
@@ -48,8 +49,8 @@ A setup that already runs opens at S5 (the app was closed). Back is on every scr
 
 The server's tour (`GET`/`POST /api/onboarding`) with the steps hello, use, model, github, intro, drawn as the
 wizard's P1, P2, P3 and P7: **P1** “What should your agents call you?” with the first name and “What will you use
-Dreamshift for? Pick one or both.” (Everyday work, Also for code; neither ticked at first). **P2** “Connect your AI
-account”: required on a server, no Skip. **P3** “Connect GitHub” only when Also for code is ticked, by device code,
+Dreamshift for? Pick one or both.” (Everyday work, Coding; neither ticked at first). **P2** “Connect your AI
+account”: required on a server, no Skip. **P3** “Connect GitHub” only when Coding is ticked, by device code,
 Skip for now. **P7** “Nice work, {name}. Now let’s make Dreamshift yours.”: Start setup with my agent (`then: "agent"`)
 or Look around first (`then: "none"`).
 

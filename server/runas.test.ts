@@ -304,14 +304,16 @@ test('the wrapper\'s secret shim: the same rule as runas.ts, in bash (deploy/tas
   const src = fs.readFileSync(new URL('../deploy/taskdesk-as', import.meta.url), 'utf8');
   const shim = /^SECRET_SHIM='([\s\S]*?)'$/m.exec(src)?.[1];
   assert.ok(shim, 'SECRET_SHIM not found');
-  const shimRun = (agent: 0 | 1, line: string) =>
-    spawnSync('/bin/bash', ['-c', shim, 'shim', '1', String(agent), '/bin/sh', '-c', 'echo "$KIRO_API_KEY$GH_TOKEN$OPENROUTER_API_KEY"'], { input: `${line}\n`, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+  const shimRun = (agent: string | 0 | 1, line: string) =>
+    spawnSync('/bin/bash', ['-c', shim, 'shim', '1', String(agent), '/bin/sh', '-c', 'echo "$KIRO_API_KEY$GH_TOKEN$OPENROUTER_API_KEY$GEMINI_CLI_AUTH_OVERRIDE"'], { input: `${line}\n`, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
   assert.equal(shimRun(1, 'KIRO_API_KEY=k1').stdout, 'k1\n');
   assert.equal(shimRun(0, 'GH_TOKEN=g').stdout, 'g\n');
   assert.equal(shimRun(0, 'KIRO_API_KEY=k1').status, 2);
   assert.equal(shimRun(1, 'OPENROUTER_API_KEY=o').status, 2);
   assert.equal(shimRun(1, 'LD_PRELOAD=/x').status, 2);
   assert.equal(shimRun(1, 'KIRO_API_KEY=').status, 2);
+  assert.equal(shimRun('acp-gemini', 'GEMINI_API_KEY=k').stdout, 'gemini-api-key\n');
+  assert.equal(shimRun('agy', 'GEMINI_API_KEY=k').stdout, '\n');
 });
 
 test('codex-nocopy: a brokered start (--no-copy) in a shared Codex folder removes an old copy as the person; the copy path keeps it', () => {
@@ -338,7 +340,8 @@ test('codex-nocopy: a brokered start (--no-copy) in a shared Codex folder remove
   assert.equal(fs.existsSync(path.join(codexHome, 'auth.json')), false, 'the copy is gone before Codex starts');
   assert.equal(fs.existsSync(path.join(codexHome, 'config.toml')), true, 'nothing else goes');
   const fresh = path.join(home, 'shared-td-bob');
-  assert.equal(spawnSync('/bin/sh', ['-c', branch[1], 'codex-home', '/bin/true'], { env: { CODEX_HOME: fresh } }).status, 0, 'a new folder is made, no copy to remove');
+  // `/bin/sh -c :`, not /bin/true: macOS has only /usr/bin/true.
+  assert.equal(spawnSync('/bin/sh', ['-c', branch[1], 'codex-home', '/bin/sh', '-c', ':'], { env: { CODEX_HOME: fresh } }).status, 0, 'a new folder is made, no copy to remove');
   assert.ok(fs.statSync(fresh).isDirectory());
   fs.rmSync(home, { recursive: true });
 });

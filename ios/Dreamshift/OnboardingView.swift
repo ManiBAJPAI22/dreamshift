@@ -95,25 +95,6 @@ struct OnboardingView: View {
     /// The phone on its server: the server phase is done, nothing of a computer.
     static let ctx = SetupFlow.phoneOnServer
 
-    /// P2's four ways (web/TourModel.tsx CHOICES). ChatGPT and Google Gemini sign in with a terminal on the server, which
-    /// the phone has not (PHONE_WHY "model:signin"): the phone says where to do it and goes on once a model is connected.
-    private struct ModelChoice: Identifiable {
-        var id: String
-        var label: String
-        var note: String
-        var go: String
-    }
-
-    /// In the app's language (made on each use; the names stay as they are).
-    private static var choices: [ModelChoice] {
-        [
-            ModelChoice(id: "claude", label: "Claude", note: tr("Pro or Max plan."), go: tr("Sign in with Claude")),
-            ModelChoice(id: "codex", label: "ChatGPT", note: tr("Plus or Pro plan."), go: tr("Sign in with ChatGPT")), // i18n-ignore: a name
-            ModelChoice(id: "antigravity", label: "Google Gemini", note: "", go: tr("Sign in with Google")), // i18n-ignore: a name
-            ModelChoice(id: "openrouter", label: "OpenRouter", note: tr("Pay per use, or free with Ollama or LM Studio."), go: tr("Continue")),
-        ]
-    }
-
     private static let setupTopics = ["GitHub", "Your apps", "Where agents run", "Phone app", "Your preferences"] // i18n-ignore: keys of tr
     // design-lint: allow official Dreamshift corona pulse ring (#F56E1E)
     private static let coronaRing = Color(hex: 0xF56E1E, dark: 0xF56E1E)
@@ -132,7 +113,11 @@ struct OnboardingView: View {
     // P2
     @State private var pick = "claude"
     @State private var opened: String?
-    @State private var showKeys = false
+    /// The provider catalog (the same as Settings' Add, GET /api/providers/catalog): nil while it loads.
+    @State private var catalog: [CatalogEntry]?
+    /// A pick other than Claude: Settings' add wizard on that entry, in a sheet.
+    @State private var wizardKey: String?
+    @State private var agentsOpen = false
     @State private var modelReady = false
     @State private var sawNotReady = false
     @State private var readyPoll: Task<Void, Never>?
@@ -193,8 +178,8 @@ struct OnboardingView: View {
             ghPoll?.cancel()
             readyPoll?.cancel()
         }
-        .sheet(isPresented: $showKeys, onDismiss: { Task { await checkReady() } }) {
-            AddAccountsView(onChange: { Task { await checkReady() } }).environmentObject(store)
+        .sheet(item: Binding(get: { wizardKey.map(WizardPick.init) }, set: { wizardKey = $0?.id }), onDismiss: { Task { await checkReady() } }) { w in
+            ProviderWizardView(onChange: { Task { await checkReady() } }, initialKey: w.id).environmentObject(store)
         }
     }
 
@@ -237,54 +222,97 @@ struct OnboardingView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line))
             Text(tr("What will you use Dreamshift for? Pick one or both.")).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
             SetupChoiceRow(selected: everyday, title: tr("Everyday work"), subtitle: tr("Email, documents, research, websites."), systemImage: "sparkles", multi: true) { everyday.toggle() }
-            SetupChoiceRow(selected: dev, title: tr("Also for code"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › App can change it."), systemImage: "chevron.left.forwardslash.chevron.right", multi: true) { dev.toggle() }
+            SetupChoiceRow(selected: dev, title: tr("Coding"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view."), systemImage: "chevron.left.forwardslash.chevron.right", multi: true) { dev.toggle() }
             SetupPrimaryButton(title: tr("Continue"), busy: busy) { Task { await sendHello() } }
         }
     }
 
-    private func modelMonogram(_ id: String) -> String {
-        switch id {
-        case "claude": return "C" // i18n-ignore: brand monogram
-        case "codex": return "AI" // i18n-ignore: brand monogram
-        case "antigravity": return "G" // i18n-ignore: brand monogram
-        default: return "OR" // i18n-ignore: brand monogram
-        }
-    }
-
-    /// P2: an AI account, required on a server (no Skip).
+    /// P2: an AI account, required on a server (no Skip). The choices come from the provider catalog Settings' Add
+    /// uses, grouped as the desktop app does (TourModel.swift, web/tourmodel.ts): Claude signs in here (AddClaudeCard),
+    /// every other pick opens Settings' add wizard on that entry (sign-in, key, settings or install).
     private var model: some View {
-        let choice = Self.choices.first { $0.id == pick } ?? Self.choices[0]
+        let entries = catalog ?? TourModel.fallback
+        let groups = TourModel.choices(entries)
+        let chosen = entries.first { $0.id == pick } ?? entries.first
         return VStack(alignment: .leading, spacing: 12) {
-            heading(modelReady ? tr("Your AI account is connected") : tr("Connect your AI account"), nil)
+            heading(modelReady ? tr("Your AI account is connected") : tr("Connect your AI account"), modelReady ? nil : tr("Use a plan you already pay for. You can add more later in Settings › AI providers."))
             if modelReady {
                 Label(tr("Ready"), systemImage: "checkmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.live)
                 SetupPrimaryButton(title: tr("Continue"), busy: busy) { Task { await modelDone() } }
+            } else if catalog == nil {
+                VStack(alignment: .leading, spacing: 10) { SkeletonRows(count: 4) }.padding(.top, 8)
             } else {
-                ForEach(Self.choices) { c in
-                    SetupChoiceRow(
-                        selected: pick == c.id,
-                        title: c.label,
-                        subtitle: c.note,
-                        monogram: modelMonogram(c.id),
-                        tint: Palette.provider(c.id)
-                    ) {
-                        pick = c.id
-                        opened = nil
+                modelGroup(tr("With your plan"), groups.plan)
+                if !groups.pay.isEmpty { modelGroup(tr("Pay per use or on this server"), groups.pay) }
+                if groups.agentCount > 0 {
+                    Button { withAnimation(.snappy) { agentsOpen.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: agentsOpen ? "chevron.down" : "chevron.right").iconSize(.small, weight: .semibold)
+                            Text(tr("More agents ({n})", ["n": groups.agentCount])).font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(Palette.ink)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.top, 4)
+                    if agentsOpen {
+                        ForEach(Array(groups.agents.enumerated()), id: \.offset) { _, part in
+                            Text(part.open ? tr("Open source") : part.vendors.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Palette.inkMuted)
+                            ForEach(part.entries) { e in modelRow(e) }
+                        }
                     }
                 }
-                if opened == "claude" {
+                if opened == "claude" && pick == "claude" {
                     AddClaudeCard(connectorsByDefault: true) { _ in Task { await checkReady() } }
-                } else if let o = opened, o == "codex" || o == "antigravity" {
-                    Notice(tone: .info) {
-                        Text(tr("{name} signs in with a terminal on the server, which the phone does not have. Sign in from the desktop app or a browser in Settings › AI providers: this screen goes on by itself once it is connected.", ["name": choice.label]))
-                    }
                 }
-                SetupPrimaryButton(title: choice.go, disabled: opened == pick && pick != "openrouter") { openModel(choice) }
+                if let chosen {
+                    SetupPrimaryButton(title: modelGo(chosen), disabled: opened == "claude" && pick == "claude") { openModel(chosen) }
+                }
+            }
+        }
+        .task { await loadCatalog() }
+    }
+
+    @ViewBuilder private func modelGroup(_ title: String, _ list: [CatalogEntry]) -> some View {
+        Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(Palette.inkMuted).padding(.top, 4)
+        ForEach(list) { e in modelRow(e) }
+    }
+
+    private func modelRow(_ e: CatalogEntry) -> some View {
+        SetupChoiceRow(
+            selected: pick == e.id,
+            title: tr(e.label),
+            subtitle: tr(e.short ?? e.hint),
+            badge: e.kind == "claude" ? tr("Recommended") : "",
+            logoKey: TourModel.logoKey(e)
+        ) {
+            pick = e.id
+            opened = nil
+        }
+    }
+
+    /// The main button's words (web/TourModel.tsx goLabel): a sign-in names the provider, the rest goes on.
+    private func modelGo(_ e: CatalogEntry) -> String {
+        switch TourModel.go(kind: e.kind, agent: e.agent, label: e.label) {
+        case .continue: return tr("Continue")
+        case .signin(let name):
+            switch e.kind {
+            case "claude": return tr("Sign in with Claude")
+            case "codex": return tr("Sign in with ChatGPT")
+            case "antigravity": return tr("Sign in with Google")
+            default: return tr("Sign in with {name}", ["name": name])
             }
         }
     }
 
-    /// P3: GitHub by device code, only when Also for code was ticked; Skip for now.
+    private func loadCatalog() async {
+        guard catalog == nil else { return }
+        guard let api = store.api else { catalog = TourModel.fallback; return }
+        let list = (try? await api.providerCatalog())?.entries ?? []
+        catalog = list.isEmpty ? TourModel.fallback : list
+    }
+
+    /// P3: GitHub by device code, only when Coding was ticked; Skip for now.
     private var github: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading(ghSignedIn ? tr("GitHub is connected") : tr("Connect GitHub"),
@@ -451,12 +479,12 @@ struct OnboardingView: View {
         }
     }
 
-    private func openModel(_ c: ModelChoice) {
-        if c.id == "openrouter" {
-            showKeys = true
+    private func openModel(_ e: CatalogEntry) {
+        if e.kind == "claude" {
+            opened = "claude"
             return
         }
-        opened = c.id
+        wizardKey = e.id
     }
 
     // MARK: Actions
@@ -583,4 +611,9 @@ struct OnboardingView: View {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
+}
+
+/// The catalog entry Settings' add wizard opens on (the model step's sheet item).
+private struct WizardPick: Identifiable {
+    let id: String
 }

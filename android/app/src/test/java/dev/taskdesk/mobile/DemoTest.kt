@@ -30,6 +30,29 @@ class DemoTest {
         org.junit.Assert.assertEquals(listOf("p-launch", "p-company", null), sections.map { it.projectId })
     }
 
+    @Test fun localizeFollowsTheSharedRule() {
+        // web/demo.json's `i18n` rule, as web/demoi18n.test.ts checks it on the web.
+        val rule = mapOf("text" to listOf("title"), "lists" to listOf("labels"), "named" to listOf("issueLabels"), "json" to listOf("args"))
+        val d = mapOf(
+            "i18n" to rule, "person" to mapOf("name" to "Alice"),
+            "tasks" to listOf(mapOf("id" to "t1", "title" to "Renew the domain")),
+            "events" to mapOf("t4" to listOf(mapOf("name" to "TaskCreate", "args" to """{"title":"Fix it","taskId":"1"}"""), mapOf("title" to """{"ok":true}"""))),
+            "issueLabels" to listOf(mapOf("name" to "bug", "color" to "#e5484d")), "issues" to listOf(mapOf("labels" to listOf("bug"))),
+        )
+        val out = Demo.localize(d) { "«$it»" }
+        fun at(vararg path: Any): Any? = path.fold(out as Any?) { v, k -> if (k is Int) (v as List<*>)[k] else (v as Map<*, *>)[k] }
+        assertEquals("Alice", at("person", "name"))
+        assertEquals("t1", at("tasks", 0, "id"))
+        assertEquals("«Renew the domain»", at("tasks", 0, "title"))
+        val args = kotlinx.serialization.json.Json.parseToJsonElement(at("events", "t4", 0, "args") as String).jsonObject
+        assertEquals("«Fix it»", args["title"]?.jsonPrimitive?.content)
+        assertEquals("1", args["taskId"]?.jsonPrimitive?.content)
+        assertEquals("""{"ok":true}""", at("events", "t4", 1, "title"))
+        assertEquals("«bug»", at("issueLabels", 0, "name"))
+        assertEquals("#e5484d", at("issueLabels", 0, "color"))
+        assertEquals("«bug»", at("issues", 0, "labels", 0))
+    }
+
     @Test fun samplesDecodeLikeTheServersJson() {
         val list = tasks()
         assertEquals(15, list.size)

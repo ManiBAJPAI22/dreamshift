@@ -1,7 +1,6 @@
 {
   "Search connectors": "Rechercher des connecteurs",
   "Paste an address or a manifest": "Coller une adresse ou un manifeste",
-  "Featured": "À la une",
   "Source##catalog": "Source",
   "Category": "Catégorie",
   "Clear filters": "Effacer les filtres",
@@ -15,7 +14,7 @@
   "{name} (optional)": "{name} (facultatif)",
   "Needed": "Manquant",
   "Open the key page": "Ouvrir la page de la clé",
-  "Do it for me": "Fais-le pour moi",
+  "Do it for me": "Le faire pour moi",
   "The https address of an MCP server, or of a connector manifest.": "L’adresse https d’un serveur MCP ou d’un manifeste de connecteur.",
   "{name} was added, but its sign-in did not start: {error}": "{name} a été ajouté, mais sa connexion n’a pas démarré : {error}",
   "{name} is added. Sign it in: run this in a terminal on {where}.": "{name} est ajouté. Connectez-le : lancez ceci dans un terminal sur {where}.",
@@ -26,7 +25,6 @@
   "Sign-in": "Connexion",
   "Search {n} connectors": "Rechercher parmi {n} connecteurs",
   "The MCP Registry is still loading on this server: the list grows by itself.": "Le registre MCP se charge encore sur ce serveur : la liste s’allonge d’elle-même.",
-  "Picked by Dreamshift from the most used MCP servers worldwide.": "Choisis par Dreamshift parmi les serveurs MCP les plus utilisés au monde.",
   "No connector matches these filters.": "Aucun connecteur ne correspond à ces filtres.",
   "Show {n} more": "Afficher {n} de plus",
   "{n} stars on GitHub": "{n} étoiles sur GitHub",
@@ -52,7 +50,6 @@
   "{n} on GitHub": "{n} sur GitHub",
   "Starting a chat…": "Démarrage d’un chat…",
   "A key you make at the service": "Une clé que vous créez chez le service",
-  "A short name for this account (lower-case letters, digits, dashes), for more than one account of the service": "Un nom court pour ce compte (minuscules, chiffres, tirets), pour plusieurs comptes du service",
   "An OAuth app of your own: its client id and secret, then the sign-in": "Votre propre app OAuth : son identifiant client et son secret, puis la connexion",
   "Anyone can publish there; it only checks who owns the name.": "Tout le monde peut y publier ; il vérifie seulement à qui appartient le nom.",
   "Client id": "Identifiant client",
@@ -69,5 +66,6 @@
   "Still needed: {what}": "Encore nécessaire : {what}",
   "Your account's address, then the provider's sign-in": "L’adresse de votre compte, puis la connexion chez le fournisseur",
   "Make an OAuth app at the service with this redirect address, then paste its client id and secret.": "Créez une app OAuth chez le service avec cette adresse de redirection, puis collez son identifiant client et son secret.",
-  "Shown once the connector is added; Do it for me sets the app up for you.": "Affichée une fois le connecteur ajouté ; « Fais-le pour moi » configure l’app pour vous."
+  "Shown once the connector is added; Do it for me sets the app up for you.": "Affichée une fois le connecteur ajouté ; « Le faire pour moi » configure l’app pour vous.",
+  "Connected already as {names}. Give this account a short name of its own, like work or a client's name.": "Déjà connecté en tant que {names}. Donnez à ce compte un nom court à lui, comme work ou le nom d'un client."
 }

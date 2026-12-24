@@ -341,6 +341,50 @@ test('a send that fails keeps the draft written while it waited', async () => {
   assert.equal(t.state, 'needs');
 });
 
+test('a forward reports its own delivery even when the reply draft failed', async () => {
+  const id = await thread('tforward');
+  const send = async (key: string, body: Record<string, unknown>, sendAt?: number) => {
+    const r = await api('POST', '/api/inbox/outbox', { key, kind: 'reply', thread: id, body, sendAt });
+    assert.equal(r.status, 200);
+    now = r.body.item.sendAt;
+    await out.tickOut(null, now);
+    return out.readOut(null).items.find((i) => i.id === key)!;
+  };
+  const forward = { mode: 'forward', msg: 'tforward-a', to: 'team@example.com', text: 'For review' };
+  const before = sent.length;
+  failThread = 'tforward';
+  try {
+    assert.equal((await send('reply-refused', { mode: 'reply', text: 'My reply' })).state, 'failed');
+    assert.equal((await send('forward-refused', forward)).state, 'failed');
+  } finally {
+    failThread = '';
+  }
+  const draft = structuredClone(inbox.findThread(null, id)!.draft);
+  assert.equal(draft?.state, 'failed');
+  assert.equal(draft.text, 'My reply');
+  const item = await send('forward-accepted', forward, now + 60_000);
+  assert.equal(sent.length, before + 1);
+  assert.match(Buffer.from(sent.at(-1)!.raw, 'base64url').toString(), /^To: team@example\.com\r?$/m);
+  assert.equal(item.state, 'sent');
+  assert.equal(item.result?.messageId, inbox.findThread(null, id)!.messages.at(-1)!.id);
+  assert.deepEqual(inbox.findThread(null, id)!.draft, draft);
+});
+
+test('Send later never forwards a different mail when the chosen message is gone', async () => {
+  const id = await thread('tmissing');
+  const before = sent.length;
+  // The selected mail has fallen out of the local history. Gmail also has only tmissing-a left.
+  const body = { mode: 'forward', msg: 'tmissing-old', to: 'team@example.com', text: 'For review' };
+  const { item } = await out.createSend(null, { key: 'forward-missing', kind: 'reply', thread: id, body, sendAt: now + 60_000 });
+  now = item.sendAt;
+  await out.tickOut(null, now);
+  assert.equal(sent.length, before);
+  const result = out.readOut(null).items.find((i) => i.id === item.id)!;
+  assert.equal(result.state, 'failed');
+  assert.match(result.error!, /message.*forward/i);
+  assert.equal(inbox.findThread(null, id)!.messages.length, 1);
+});
+
 test('after a restart, two due replies to one thread go out in order on successive ticks', async () => {
   const id = await thread('catchup');
   const other = await thread('unrelated');
@@ -447,4 +491,21 @@ test('a failed cancel leaves the send waiting, so the retry saves the cancellati
   assert.equal((await api('POST', `/api/inbox/outbox/${key}/cancel`)).status, 200);
   out.resetOutboxCache();
   assert.equal(out.readOut(null).items.find((i) => i.id === key)?.state, 'cancelled');
+});
+
+test('a send later and its reminder keep their conversation when 800 newer archived ones come in', async () => {
+  // Newer than the held conversation's last change, which is stamped with the real clock.
+  const fill = (tag: string) => { for (let i = 0; i < 800; i++) inbox.upsertThread(null, { source: src.id, ext: `${tag}-${i}`, subject: 'News', state: 'done', messages: [{ id: `${tag}-${i}-a`, from: 'Bob', at: Date.now() + 86_400_000 + i, text: 'hi' }] }); };
+  const id = await thread('kept-1');
+  const at = now + 5 * 86_400_000;
+  const r = await api('POST', '/api/inbox/outbox', { key: 'kept-0001', kind: 'reply', thread: id, sendAt: at, remind: { after: 7 * 86_400_000 }, body: { text: 'Here is the offer.' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  fill('k1');
+  now = at;
+  await out.tickOut(null, now);
+  assert.equal(out.readOut(null).items.find((i) => i.id === 'kept-0001')!.state, 'sent');
+  fill('k2');
+  now += 7 * 86_400_000 + 1000;
+  await out.tickOut(null, now);
+  assert.equal(out.readOut(null).followups.find((f) => f.thread === id)?.state, 'due');
 });

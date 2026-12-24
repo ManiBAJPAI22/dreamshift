@@ -22,7 +22,8 @@ enum PhoneJoin {
         while true {
             let left = budget - Date().timeIntervalSince(started)
             if left <= 0 { throw APIError.mesh(last.isEmpty ? tr("the server did not answer") : last) }
-            let e = try await MeshNet.ensure(server, within: max(left, 1))
+            // The joining server is not the current one yet: its node takes over from the current server's.
+            let e = try await MeshNet.ensure(server, within: max(left, 1), takeOver: true)
             guard let base = e.baseURL, let url = URL(string: "/api/mobile/token", relativeTo: base) else { throw APIError.mesh(tr("unexpected answer from the network")) }
             var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: min(20, max(left, 5)))
             r.httpMethod = "POST"

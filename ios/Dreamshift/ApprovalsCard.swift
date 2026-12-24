@@ -73,7 +73,7 @@ struct ApprovalsCard: View {
                     } label: {
                         Label(item.isSMS ? tr("Enter the SMS code") : tr("Approve with {biometry}", ["biometry": Biometry.name]), systemImage: item.isSMS ? "message" : "faceid").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(InkButtonStyle())
+                    .cardFoot(primary: true)
                 }
                 .disabled(denying != nil)
                 .padding(12)

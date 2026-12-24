@@ -232,6 +232,12 @@ final class Push: NSObject, ObservableObject {
         ]
     }
 
+    /// What a failed button says: the server's own reason when it answered.
+    nonisolated static func failureText(_ error: Error) -> String {
+        if case APIError.http = error { return error.localizedDescription }
+        return tr("Dreamshift was not reachable. Open the chat to answer.")
+    }
+
     /// Runs a notification button against the paired Dreamshift (the app may only be woken in the background for it).
     /// The button goes to the server the notification came from (`sid`), with that server's saved token, also when the
     /// app is on another one. A server on the Dreamshift network that is not the current one while the app is in front:
@@ -273,7 +279,7 @@ final class Push: NSObject, ObservableObject {
             // Not sent: say so, so the answer is not silently lost (a tap opens the task).
             let c = UNMutableNotificationContent()
             c.title = tr("Not sent")
-            c.body = tr("Dreamshift was not reachable. Open the chat to answer.")
+            c.body = failureText(error)
             c.userInfo = sid.map { ["taskId": id, "sid": $0] } ?? ["taskId": id]
             c.threadIdentifier = PushBadges.thread(sid: sid, taskId: id)
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "failed-\(PushBadges.thread(sid: sid, taskId: id))", content: c, trigger: nil))
@@ -384,11 +390,23 @@ extension Push: UNUserNotificationCenterDelegate {
         }
     }
 
+    /// The server id a clipboard push should fetch from (`nil` when a named server is no longer saved).
+    nonisolated static func clipboardServer(info: [AnyHashable: Any], saved: [String], current: String?) -> String? {
+        if let sid = info["sid"] as? String, !sid.isEmpty {
+            return saved.contains(sid) ? sid : nil
+        }
+        return current
+    }
+
     /// What a tap on a notification (or one of its buttons) does.
     private nonisolated static func handleTap(action: String, info: [AnyHashable: Any], text: String?) async {
         // An agent's text for the clipboard (server/clipboard.ts): Copy, or a tap on the notification, copies it.
         if info["open"] as? String == "clipboard", action != UNNotificationDismissActionIdentifier {
-            if let id = info["clip"] as? String, let pairing = Pairing.load() {
+            Servers.migrate()
+            if let id = info["clip"] as? String,
+               let target = clipboardServer(info: info, saved: Servers.all.map(\.id), current: Servers.currentId),
+               let pairing = Pairing.load(id: target) {
+                if await switchTo(target) { try? await Task.sleep(for: .milliseconds(300)) }
                 var api = API(pairing: pairing)
                 api.direct = true
                 await AgentClipboard.take(id: id, api)

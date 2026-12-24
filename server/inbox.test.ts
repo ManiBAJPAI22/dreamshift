@@ -678,6 +678,10 @@ test('isSentCopy: only a recorded send with the same words, close in time', () =
   assert.equal(inbox.isSentCopy(mine('171.0', 'Hallo'), mine('171.1', 'Hallo')), false, 'a real message is never replaced');
   assert.equal(inbox.isSentCopy(mine('sent-1', 'Hallo'), mine('171.1', 'Hallo du')), false);
   assert.equal(inbox.isSentCopy(mine('sent-1', 'Hallo'), mine('171.1', 'Hallo', 1_000_000 + 20 * 60_000)), false);
+  // Slack gives an emoji back by its name.
+  for (const [sent, read] of [['Done 👍', 'Done :+1:'], ['On it 🙏🏽', 'On it :pray::skin-tone-4:'], ['👍', ':+1:']]) assert.equal(inbox.isSentCopy(mine('sent-1', sent), mine('171.1', read)), true, read);
+  assert.equal(inbox.isSentCopy(mine('sent-1', '👍'), mine('171.1', '')), false, 'a file without text');
+  assert.equal(inbox.isSentCopy(mine('sent-1', 'At 10:30:45'), mine('171.1', 'At 10:31:45')), false, 'a time is no emoji');
 });
 
 test('the conversation agent is told to record its own sends', () => {
@@ -840,3 +844,17 @@ test('a mail that comes in while the manager sorts the conversation to Done keep
   assert.ok(rules.managerQueue(inbox.readInbox(null), Date.now(), Infinity).some((x) => x.id === t.id));
 });
 
+
+test('an Inbox label cut at its limit keeps whole characters', () => {
+  const label = `${'a'.repeat(79)}\u{1F600}x`;
+  const { source } = inbox.addSource(null, { channel: 'email', account: 'cut-label@example.com', label });
+  assert.equal(source.label, 'a'.repeat(79));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(source.label));
+});
+
+test('the Inbox manager runs on the model the person picks in Channels and style, also once it is there', async () => {
+  const mgr = await manager.ensureManager(null);
+  await api('POST', '/api/inbox/auto', { model: 'opus' });
+  assert.equal(getTask(mgr.id)!.model, 'opus');
+  await api('POST', '/api/inbox/auto', { model: '' });
+});

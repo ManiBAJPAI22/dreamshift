@@ -1,3 +1,5 @@
+import { getDomainWithoutSuffix } from 'tldts';
+
 // Guided split after a password import into a "free" (Fills at once) vault (#927):
 // identifies cards and logins that look like banking, payments or shopping so the person can move them into a
 // protected vault (approval / never) in one confirmed step. Pure, no network calls, no secrets read.
@@ -102,6 +104,7 @@ const SHOPPING_DOMAINS = [
   'ikea.com',
   'wayfair.com',
   'homedepot.com',
+  'officedepot.com',
   'lowes.com',
   'instacart.com',
   'doordash.com',
@@ -135,12 +138,10 @@ function matchesDomain(host: string, list: readonly string[]): boolean {
 }
 
 function matchesBrand(host: string, brands: ReadonlySet<string>): boolean {
-  const parts = host.toLowerCase().replace(/\.$/, '').split('.');
-  // Match brand as the registrable label (e.g. amazon.com, www.amazon.co.uk, smile.amazon.de).
-  for (let i = 0; i < parts.length - 1; i++) {
-    if (brands.has(parts[i])) return true;
-  }
-  return false;
+  const h = host.toLowerCase().replace(/\.$/, '');
+  const label = getDomainWithoutSuffix(h);
+  // Match brand only as the registrable label (e.g. amazon.com, www.amazon.co.uk, smile.amazon.de).
+  return !!label && brands.has(label);
 }
 
 /** Classifies a single vault item as card, banking, shopping, or null (ordinary login/note). Pure. */
@@ -152,12 +153,12 @@ export function classifyItem(item: SplitCandidate): SplitCategory | null {
   for (const h of hosts) {
     if (matchesDomain(h, BANKING_DOMAINS)) return 'banking';
   }
-  const text = `${item.title} ${item.folder ?? ''} ${hosts.join(' ')}`;
-  if (BANKING_TEXT.test(text)) return 'banking';
-
+  // A known shop's address before a word of the title: "Home Depot" is no German securities account (Depot).
   for (const h of hosts) {
     if (matchesDomain(h, SHOPPING_DOMAINS) || matchesBrand(h, SHOPPING_BRANDS)) return 'shopping';
   }
+  const text = `${item.title} ${item.folder ?? ''} ${hosts.join(' ')}`;
+  if (BANKING_TEXT.test(text)) return 'banking';
   if (SHOPPING_TEXT.test(`${item.title} ${item.folder ?? ''}`)) return 'shopping';
 
   return null;

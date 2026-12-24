@@ -181,6 +181,18 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
     // A code from the camera app or a link: the invite screen; the new server's join offer: its progress.
     LaunchedEffect(joining, joinError) { if ((joining || joinError != null) && at != "invite" && at != "progress") jump("invite") }
     LaunchedEffect(ask) { if (ask != null && at != "progress") jump("progress") }
+    // A server Dreamshift created (Create my server) joins without asking: the person picked it and paid for it, and a
+    // Not now there would leave a server nobody reaches. On its own once; after a failure the button connects. A setup
+    // from a link or by hand still asks.
+    var autoJoined by rememberSaveable { mutableStateOf(false) }
+    var autoConnecting by remember { mutableStateOf(false) }
+    LaunchedEffect(ask) {
+        val a = ask ?: return@LaunchedEffect
+        if (!a.auto || autoConnecting || (autoJoined && !a.fromButton)) return@LaunchedEffect
+        autoJoined = true
+        autoConnecting = true
+        onConnect(a.code) { ok -> autoConnecting = false; if (ok) PhoneSetup.forget(joined = true) else PhoneSetup.dismissJoin() }
+    }
 
     // S6–S9 need the watcher started (one token for all of them); never on the rent path.
     val needsSetup = at == "host-other" || at == "manual" || at == "command" || at == "agent"
@@ -201,9 +213,12 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
     val companyName = HOSTS.firstOrNull { it.id == who }?.name ?: (if (who == "other") tr("your hosting company") else prov?.str("name"))
         ?: model?.str("providerName").orEmpty()
 
+    // S4's Back until the engine says it left its plan step (KeyStep.taken), so S3 does not send the person back.
+    var leftPlan by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(model) { if (leftPlan && model?.str("step") != "plan") leftPlan = false }
     fun goBack() {
         if (at == "host-key") PhoneSetup.act("cancel")
-        if (at == "host-plan") PhoneSetup.act("back")
+        if (at == "host-plan") { leftPlan = true; PhoneSetup.act("back") }
         set(SetupFlow.back(flow))
     }
     val canBack = SetupFlow.canBack(flow)
@@ -220,10 +235,10 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
         "host-other" -> tr("Plenty of choice out there.")
         "manual" -> tr("Take your time, I’ll wait here.")
         "command" -> tr("One line, and the server does the rest.")
-        "agent" -> tr("Your coding agent can handle this.")
+        "agent" -> tr("Your AI agent can handle this.")
         "progress" -> {
             val step = model?.str("step").orEmpty()
-            val createFailed = model != null && watch == null && !model!!.bool("creating") && step == "failed"
+            val createFailed = model != null && watch == null && PhoneSetupRules.rentFailed(model!!)
             val ended = end != null || (watch != null && watch!!.str("phase") in ENDED)
             val failed = watch?.str("phase") == "failed" || createFailed
             val canConnect = watch?.obj("join") != null && !ended
@@ -233,7 +248,7 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
                 else -> tr("Grab a coffee, I’ll keep an eye on it.")
             }
         }
-        "invite" -> tr("Welcome back!")
+        "invite" -> tr("Welcome!")
         else -> null
     }
     Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding()) {
@@ -251,13 +266,16 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
                 "where" -> WhereScreen(flow, onGo = { go(SetupFlow.Answers(where = it)) }, onDemo = onDemo)
                 "own-server" -> OwnServerScreen(flow) { pick -> go(SetupFlow.Answers(ownServer = pick)) }
                 "host" -> HostScreen(flow) { pick -> go(SetupFlow.Answers(host = pick)) }
-                "host-key" -> HostKeyScreen(flow, who, companyName, model) { byHand -> go(SetupFlow.Answers(byHand = byHand)) }
+                "host-key" -> HostKeyScreen(flow, who, companyName, model, leftPlan) { byHand -> go(SetupFlow.Answers(byHand = byHand)) }
                 "host-plan" -> HostPlanScreen(companyName, model) { go() }
                 "host-other" -> HostOtherScreen(providers, texts != null, flow) { go(SetupFlow.Answers(other = it)) }
                 "manual" -> ManualScreen(flow, who, companyName, prov, texts != null) { useKey -> go(SetupFlow.Answers(useKey = useKey)) }
                 "command" -> CommandScreen(texts) { go() }
                 "agent" -> AgentScreen(texts) { go() }
-                "progress" -> ProgressScreen(model, watch, end, companyName, prov) {
+                "progress" -> ProgressScreen(model, watch, end, companyName, prov,
+                    // Back to S4 with the Back it had before the rent (SetupFlow.retrace), as on the web and the iPhone.
+                    onTryAgain = { set(SetupFlow.retrace(SetupFlow.decode(saved) ?: flow, ctx, "host-plan")) },
+                ) {
                     PhoneSetup.forget(joined = false)
                     PhoneSetup.act("cancel")
                     jump("where", commit = true)
@@ -267,7 +285,7 @@ fun ServerWizard(joining: Boolean, joinError: String?, onPair: (String) -> Boole
             }
         }
     }
-    ask?.let { a ->
+    ask?.takeIf { !it.auto }?.let { a ->
         var connecting by remember(a) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!connecting) PhoneSetup.dismissJoin() },
@@ -345,7 +363,8 @@ internal fun WizardHeaderBar(
 @Composable
 internal fun PhaseBar(states: List<SetupFlow.PhaseState>, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Centered on the screen like the web's phase bar (web/SetupShell.tsx).
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         states.forEachIndexed { idx, s ->
             if (idx > 0) {
                 Box(Modifier.widthIn(min = 8.dp, max = 16.dp).height(1.dp).background(if (s.state == "todo") p.line else p.inkMuted.copy(alpha = 0.45f)))
@@ -467,7 +486,7 @@ private fun SetupDataFlowCard() {
                             }
                             Dot(tone = DotTone.ok, size = PartSize.sm, modifier = Modifier.align(Alignment.TopEnd))
                         }
-                        Text(tr("Your server"), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1)
+                        Text(tr("Your server"), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = p.ink, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
                 DataFlowLink(label = tr("prompts only"), locked = false, travel = travel, modifier = Modifier.weight(0.9f))
@@ -512,10 +531,10 @@ private fun DataFlowLink(label: String, locked: Boolean, travel: Float, modifier
             val maxOffset = (maxWidth - 6.dp).coerceAtLeast(0.dp)
             Dot(tone = DotTone.ok, size = PartSize.sm, modifier = Modifier.offset(x = maxOffset * travel))
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (locked) Icon(Icons.Filled.Lock, contentDescription = null, tint = p.inkFaint, modifier = Modifier.size(dev.taskdesk.mobile.ui.IconSize.inline))
-            Text(label, fontSize = 10.sp, color = p.inkFaint, maxLines = 1)
-        }
+        // The lock above the label and up to two lines: beside the lock, on one line, "encrypted" and "prompts only"
+        // were clipped to "encrypt" and "prompts" on a phone.
+        if (locked) Icon(Icons.Filled.Lock, contentDescription = null, tint = p.inkFaint, modifier = Modifier.size(dev.taskdesk.mobile.ui.IconSize.inline))
+        Text(label, fontSize = 10.sp, lineHeight = 12.sp, color = p.inkFaint, textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 
@@ -618,13 +637,13 @@ private fun HostScreen(flow: SetupFlow.Flow, onGo: (String) -> Unit) {
             val note = if (h.id == "hetzner" && !SetupFlow.inEurope(tz)) tr("Lowest price in Europe, but much more expensive outside Europe.") else tr(h.note)
             Choice(pick == h.id, h.name, note, badge = if (h.id == rec) tr("Recommended") else null, monogram = hostMonogram(h.id)) { pick = h.id }
         }
-        Choice(pick == "other", tr("Another hosting company"), tr("AWS, Hostinger, OVHcloud and more, or let a coding agent do it."), monogram = "…") { pick = "other" } // i18n-ignore: symbol
+        Choice(pick == "other", tr("Another hosting company"), tr("AWS, Hostinger, OVHcloud and more, or let an AI agent do it."), monogram = "…") { pick = "other" } // i18n-ignore: symbol
     }
     Primary(tr("Continue")) { onGo(pick) }
 }
 
 @Composable
-private fun HostKeyScreen(flow: SetupFlow.Flow, who: String?, company: String, model: JsonObject?, onGo: (Boolean) -> Unit) {
+private fun HostKeyScreen(flow: SetupFlow.Flow, who: String?, company: String, model: JsonObject?, leftPlan: Boolean, onGo: (Boolean) -> Unit) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
@@ -632,15 +651,13 @@ private fun HostKeyScreen(flow: SetupFlow.Flow, who: String?, company: String, m
     var sent by remember { mutableStateOf(false) }
     val fromSteps = flow.history.lastOrNull() == "manual"
     // The engine runs this company's flow: its token step (from S2, from Hostinger's steps, or after the app was closed).
-    LaunchedEffect(who) {
-        val m = PhoneSetup.model.value
-        if (who != null && who != "other" && (m == null || m.str("provider") != who || m.str("step") == "provider")) PhoneSetup.open(who)
-    }
-    // Once the engine read the account with the key (its plan step), on to S4.
-    LaunchedEffect(model) {
+    LaunchedEffect(who) { if (KeyStep.start(PhoneSetup.model.value, who, known = true)) PhoneSetup.open(who!!) }
+    // Once the engine read the account with the key (its plan step), on to S4. Only the engine's model counts (KeyStep):
+    // `sent` is gone when the screen is drawn again, and a taken key must never sit on S3 in silence.
+    LaunchedEffect(model, leftPlan) {
         val m = model ?: return@LaunchedEffect
-        if (sent && m.str("step") == "plan" && m.str("busy").isEmpty()) { sent = false; onGo(false) }
-        if (sent && m.str("error").isNotEmpty()) sent = false
+        if (KeyStep.taken(m, leftPlan)) { sent = false; onGo(false); return@LaunchedEffect }
+        if (sent && m.str("error").isNotEmpty() && m.str("busy").isEmpty()) sent = false
     }
     val busy = sent || model?.str("busy").orEmpty().isNotEmpty()
     WizardTitle(
@@ -675,11 +692,15 @@ private fun HostPlanScreen(company: String, model: JsonObject?, onRented: () -> 
     val p = LocalPalette.current
     val ctx = LocalContext.current
     var renting by remember { mutableStateOf(false) }
+    // The error on screen at the Rent click (an earlier try's, still shown after Try again) is not this try's answer:
+    // only a new one ends `renting` (the flow clears it first), as on the web (web/ServerWizard.tsx).
+    var rentErr by remember { mutableStateOf("") }
     // The Create started (it answers at once with `creating`): on to the progress, no way back into renting.
     LaunchedEffect(model, renting) {
         val m = model ?: return@LaunchedEffect
         if (renting && (m.bool("creating") || m.str("step") == "creating" || m.str("step") == "done")) { renting = false; onRented() }
-        if (renting && m.str("error").isNotEmpty() && m.str("step") == "plan") renting = false
+        if (renting && m.str("error").isNotEmpty() && m.str("step") == "plan" && m.str("error") != rentErr) renting = false
+        if (renting) rentErr = m.str("error")
     }
     val setupKind = model?.str("kind") == "setup"
     WizardTitle(
@@ -721,7 +742,12 @@ private fun HostPlanScreen(company: String, model: JsonObject?, onRented: () -> 
                     val name = TIER[t.str("id")]
                     val title = if (name != null) tr(name.first) + " · " + tr(name.second) else tr(t.str("label"))
                     val about = if (!t.bool("available")) tr("Not offered in this location. Pick another location.")
-                    else listOfNotNull(t.str("price").takeIf { it.isNotEmpty() }?.let { tr("{price} a month.", "price" to it) }, name?.let { tr(it.third) } ?: tr(t.str("note"))).joinToString(" ")
+                    else listOfNotNull(
+                        t.str("price").takeIf { it.isNotEmpty() }?.let { tr("{price} a month.", "price" to it) },
+                        // A dearer size standing in for one not offered here (cloudcreate.cjs tiersIn `instead`).
+                        t.str("instead").takeIf { it.isNotEmpty() && t.str("sizeLabel").isNotEmpty() }?.let { tr("{instead} is not offered in {place}, so this is the {size}, which costs more.", "instead" to it, "place" to t.str("place"), "size" to t.str("sizeLabel")) },
+                        name?.let { tr(it.third) } ?: tr(t.str("note")),
+                    ).joinToString(" ")
                     Choice(t.str("id") == m.str("tier"), title, about, enabled = t.bool("available")) { PhoneSetup.act("tier", mapOf("id" to t.str("id"))) }
                 }
             }
@@ -733,7 +759,7 @@ private fun HostPlanScreen(company: String, model: JsonObject?, onRented: () -> 
     if (!setupKind && price.isNotEmpty()) Note(tr("{company} bills you {price} a month until you delete the server.", "company" to company, "price" to price))
     val ready = if (setupKind) m.str("vpsId").isNotEmpty() else m.str("size").isNotEmpty() || price.isNotEmpty()
     val label = if (setupKind) tr("Set up this VPS") else if (price.isNotEmpty()) tr(SetupFlow.screen("host-plan").primary, "price" to price) else tr("Rent server")
-    Primary(label, enabled = ready && m.str("busy").isEmpty(), busy = renting) { renting = true; PhoneSetup.act("create") }
+    Primary(label, enabled = ready && m.str("busy").isEmpty(), busy = renting) { rentErr = m.str("error"); renting = true; PhoneSetup.act("create") }
 }
 
 /** An unfinished create (the pending record): what it means, its console and Forget it (asked twice). */
@@ -762,14 +788,14 @@ private fun HostOtherScreen(providers: List<JsonObject>, loaded: Boolean, flow: 
     var pick by rememberSaveable { mutableStateOf(flow.answers.other ?: "lightsail") }
     val list = others.map { it.str("id") } + "agent"
     val chosen = if (pick in list) pick else list.first()
-    WizardTitle(tr(SetupFlow.screen("host-other").title), tr("You create the server there yourself, with a short setup text from Dreamshift. Or a coding agent does it for you."))
+    WizardTitle(tr(SetupFlow.screen("host-other").title), tr("You create the server there yourself, with a short setup text from Dreamshift. Or an AI agent does it for you."))
     if (!loaded) Busy(tr("One moment…"))
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         others.forEach { o ->
             val other = o.str("id") == "other"
             Choice(chosen == o.str("id"), if (other) tr("Any other hosting company") else o.str("name"), if (other) tr("Any server with Ubuntu 24.04.") else tr(o.str("where"))) { pick = o.str("id") }
         }
-        Choice(chosen == "agent", tr("Let my coding agent do it"), tr("Claude Code, Codex or another coding agent creates the server for you.")) { pick = "agent" }
+        Choice(chosen == "agent", tr("Let my AI agent do it"), tr("Claude Code, Codex or another AI agent creates the server for you.")) { pick = "agent" }
     }
     Primary(tr("Continue"), enabled = others.isNotEmpty() || chosen == "agent") { onGo(chosen) }
 }
@@ -826,7 +852,7 @@ private fun CommandScreen(texts: JsonObject?, onGo: () -> Unit) {
 @Composable
 private fun AgentScreen(texts: JsonObject?, onGo: () -> Unit) {
     val prompt = texts?.str("prompt").orEmpty()
-    WizardTitle(tr(SetupFlow.screen("agent").title), tr("Paste this into Claude Code, Codex or another coding agent. It creates a server or uses one you have, and installs Dreamshift on it."))
+    WizardTitle(tr(SetupFlow.screen("agent").title), tr("Paste this into Claude Code, Codex or another AI agent. It creates a server or uses one you have, and installs Dreamshift on it."))
     if (prompt.isEmpty()) Busy(tr("One moment…")) else CodeBox(tr("The prompt"), prompt, tr("Copy"))
     Primary(tr(SetupFlow.screen("agent").primary), enabled = prompt.isNotEmpty(), onClick = onGo)
 }
@@ -850,14 +876,14 @@ private fun CodeBox(head: String, text: String, copy: String) {
 
 /** S5: the rent and the install live (setupclaim.cjs `viewOf`), Connect to my server and Start over. */
 @Composable
-private fun ProgressScreen(model: JsonObject?, v: JsonObject?, end: JsonObject?, company: String, prov: JsonObject?, onStartOver: () -> Unit) {
+private fun ProgressScreen(model: JsonObject?, v: JsonObject?, end: JsonObject?, company: String, prov: JsonObject?, onTryAgain: () -> Unit, onStartOver: () -> Unit) {
     val p = LocalPalette.current
     val clip = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     var showText by remember { mutableStateOf(false) }
     val step = model?.str("step").orEmpty()
     val rented = model != null && v == null && (model.bool("creating") || step == "creating" || step == "done")
-    val createFailed = model != null && v == null && !model.bool("creating") && step == "failed"
+    val createFailed = model != null && v == null && PhoneSetupRules.rentFailed(model)
     val endView = end?.obj("view")
     val ended = end != null || (v != null && v.str("phase") in ENDED)
     val failed = v?.str("phase") == "failed" || createFailed
@@ -873,7 +899,7 @@ private fun ProgressScreen(model: JsonObject?, v: JsonObject?, end: JsonObject?,
         ended -> (endView ?: v)?.str("body")?.takeIf { it.isNotEmpty() }?.let { tr(it) }
         failed -> tr("Below is where it stopped and what helps.")
         canConnect -> null
-        else -> tr("This takes about 10 minutes. You can close the app: it goes on when you open it again.")
+        else -> tr("This takes 10 to 15 minutes. You can close the app: it goes on when you open it again.")
     }
     WizardTitle(title, lede)
     if (v != null && !ended) LinearProgressIndicator(progress = { PhoneSetupRules.progress(v) }, modifier = Modifier.fillMaxWidth())
@@ -888,7 +914,11 @@ private fun ProgressScreen(model: JsonObject?, v: JsonObject?, end: JsonObject?,
         steps.forEach { s -> StepRow(s.str("status"), tr(s.str("label")), s.str("text").takeIf { it.isNotEmpty() && s.str("status") != "pending" }?.let { tr(it) }) }
         if (steps.isEmpty() && !rented && !createFailed && !ended) StepRow("running", tr("Waiting for your server"), tr("It reports here a minute or two after it started."))
     }
-    if (createFailed && model != null) ErrorText(model)
+    if (createFailed && model != null) {
+        ErrorText(model)
+        // Refused before a server was made (a limit at the hosting company, a size sold out): S4 again, the plan kept.
+        if (step == "plan") OutlinedButton(onClick = onTryAgain) { Text(tr("Try again")) }
+    }
     v?.obj("fix")?.takeIf { !ended }?.let { f ->
         WarnBox {
             Text(tr("Open {ports} in the firewall at {name}. The setup goes on by itself after that. {text}", "ports" to f.str("ports"), "name" to f.str("name"), "text" to tr(f.str("text"))), color = p.ink)
@@ -976,11 +1006,11 @@ private fun InviteScreen(joining: Boolean, joinError: String?, onPair: (String) 
     var typing by rememberSaveable { mutableStateOf(false) }
     TextButton(onClick = { typing = !typing }, enabled = !joining) { Text(if (typing) tr("Hide") else tr("Type the code instead")) }
     if (typing) dev.taskdesk.mobile.ui.TypeCode(enabled = !joining, onPair = onPair)
-    Note(tr("Where to find it: on a computer that already uses this server, open Settings › Environments › Add › Add computer. Or ask the person who set it up. On the server itself, {cmd} makes a new one.", "cmd" to "sudo taskdesk-join"))
+    Note(tr("Where to find it: on a computer that already uses this server, open Settings › Environments › Add › Add computer. Or ask the person who set it up. Just installed the server? Its install printed one at the end. On the server itself, {cmd} makes a new one.", "cmd" to "sudo taskdesk-join"))
     Primary(if (joining) tr("Connecting…") else tr(SetupFlow.screen("invite").primary), enabled = code.isNotBlank(), busy = joining) { connect(code) }
 }
 
-/** One choice of a list: a calm Dreamshift card with optional monogram tile, title, subtext, badge and crisp custom radio ring. */
+/** One choice of a list: a calm Dreamshift card with optional provider logo or monogram tile, title, subtext, badge and crisp custom radio ring. */
 @Composable
 internal fun Choice(
     on: Boolean,
@@ -989,6 +1019,7 @@ internal fun Choice(
     badge: String? = null,
     monogram: String? = null,
     tint: Color? = null,
+    logoKey: String? = null,
     enabled: Boolean = true,
     onPick: () -> Unit,
 ) {
@@ -1004,7 +1035,12 @@ internal fun Choice(
             verticalAlignment = if (sub.isNullOrEmpty()) Alignment.CenterVertically else Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (monogram != null) {
+            if (logoKey != null) {
+                Box(
+                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(p.bubble),
+                    contentAlignment = Alignment.Center,
+                ) { dev.taskdesk.mobile.ui.ProviderLogo(logoKey, 20) }
+            } else if (monogram != null) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)

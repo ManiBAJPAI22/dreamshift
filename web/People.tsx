@@ -35,7 +35,7 @@ export function soloGuide(commands: string[], tr: (s: string) => string): string
   return [
     tr("Only you use this server. To work on it as a team, an admin runs these once on the server over SSH:"),
     ...commands.map((c) => `\`${c}\``),
-    tr("Your chats, settings and Claude accounts stay yours. Your agents then run as a Linux user of their own: the second line copies your repos there. Set up connectors and sign-ins again (Settings › Connectors, or `taskdesk export-to` from your computer) and connect your phone again (Settings › Environments › Add › Add phone). Then add people here."),
+    tr("Your chats, settings and Claude accounts stay yours. Your agents then run as a Linux user of their own: the second line copies your repos there. Set up connectors and sign-ins again (Settings › Connectors, or `dreamshift export-to` from your computer) and connect your phone again (Settings › Environments › Add › Add phone). Then add people here."),
   ].join("\n\n");
 }
 const STEP_LABEL = { account: "Creating account…", gateway: "Setting up connectors…", invite: "Making invite link…" } as const;

@@ -26,7 +26,8 @@
 //               says first which prompts come and what to click (PW_SH). A folder macOS did not allow is told apart from
 //               "no export file" (pwDenied). Linux and Windows have no such prompts: there the scan looks at once.
 //   claude      not copied: Claude Code's login is an OAuth login of that computer (same reason as above). A guide:
-//               one click opens the accounts page to add a Claude account on this server.
+//               one click opens the accounts page to add an account on this server. The row is "AI account": any ready provider
+//               here counts (Claude, OpenRouter, Codex, …), and its line names the ready ones.
 //   github      not copied either (the `gh` token): one click starts the GitHub sign-in here.
 // Only the person's own click runs a scan or an import (routes/computerimport.ts refuses agents). Key values stay in
 // memory and go to the kit on stdin; never into a task, a log, an event or an API answer.
@@ -384,7 +385,7 @@ export function partsOf(raw: RawScan, here: HereState): FoundPart[] {
   const there = !cl.installed ? 'Claude Code is not on your computer' : cl.loggedIn ? `Signed in there${cl.email ? ` as ${cl.email}` : ''}` : 'Not signed in there';
   out.push({
     id: 'claude',
-    title: 'Claude account',
+    title: 'AI account',
     detail: here.model.ready ? `Ready here: ${few(here.model.which)}` : `${there}. A login is not copied between machines: sign in here once.`,
     importable: false,
     tick: false,

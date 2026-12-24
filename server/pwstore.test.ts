@@ -94,6 +94,18 @@ test('levels: up works here, down only with the key', () => {
   assert.ok(readLoginToken(P, v.slug));
 });
 
+test('setLevel preserves the vault card index across tier changes', () => {
+  const v = pw.createVault(P, { name: 'CardsMove', level: 'free' });
+  pw.putItem(P, v.slug, { kind: 'card', title: 'Amex', card: { number: '4111 1111 1111 4242', expMonth: '8', expYear: '30', cvc: '123' } });
+  pw.setLevel(P, v.slug, 'approval');
+  assert.deepEqual(sl.vaultsOf(P).find((x) => x.slug === v.slug)?.cards?.map((c) => c.last4), ['4242']);
+  pw.setLevel(P, v.slug, 'never');
+  const keep = pw.storedVaults(P).find((x) => x.slug === v.slug)!.keep!;
+  const token = sealed.open(phone.getPrivateKey(), phonePub, keep, sealed.aadFor('keep', P, v.slug));
+  pw.setLevel(P, v.slug, 'approval', token);
+  assert.deepEqual(sl.vaultsOf(P).find((x) => x.slug === v.slug)?.cards?.map((c) => c.last4), ['4242']);
+});
+
 test('agent changes: create with a generated password, an edit keeps the history, a delete archives', () => {
   const made = pw.agentChange(P, { op: 'create', vault: 'agents', fields: { url: 'https://app.example.com/signup', username: 'bot', generate: true } });
   assert.match(made.text, /new strong password/);
@@ -341,4 +353,21 @@ test('import: a card with a short number (a library card, the last 4 digits) is 
   assert.ok(s.includes('29876543') && s.includes('PIN 2468'), s);
   assert.equal(done.failed, 0);
   assert.deepEqual(pw.importItems('', v.slug, r.items, r.format), { added: 0, updated: 2, failed: 0 });
+});
+
+test('cleanPasskey keeps a long user name and display name whole at 200 characters', () => {
+  const b64 = (n: number, ch: string) => Buffer.alloc(n, ch).toString('base64url');
+  const p = pw.cleanPasskey({
+    v: 1,
+    rpId: 'example.com',
+    credentialId: b64(16, 'c'),
+    userHandle: b64(1, 'u'),
+    userName: `${'a'.repeat(199)}\u{1F600}tail`,
+    userDisplayName: `${'d'.repeat(199)}\u{1F600}tail`,
+    key: b64(32, 'k'),
+    alg: -7,
+    createdAt: 1,
+  });
+  assert.equal(p.userName, 'a'.repeat(199));
+  assert.equal(p.userDisplayName, 'd'.repeat(199));
 });

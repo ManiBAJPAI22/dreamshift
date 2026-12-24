@@ -30,7 +30,7 @@ import { ChallengeWatcher, isCloudflareCookie } from './cfsolve.ts';
 import { pinBox, pinValue } from '../web/pin.ts';
 import { blankTab, tabForUrl } from '../web/tabpick.ts';
 import { numberLike } from '../web/omnibox.ts';
-import { keepTabs, maxTabs, openerTask, TabActivity, TAB_SWEEP_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
+import { keepTabs, maxTabs, openerTask, savedWhole, TabActivity, TAB_SWEEP_MS, type TabTaskKind, taskKindOf, watchTabs } from './browsertabs.ts';
 import { getTask, onChange, openSignInCards } from './store.ts';
 import { openApprovalTaskIds } from './taskapprovals.ts';
 import { startDisplay, xvfbBin } from './xdisplay.ts';
@@ -1967,6 +1967,8 @@ export class LiveView {
     if (this.viewers.size === 0) {
       if (this.timer) clearInterval(this.timer);
       this.timer = null;
+    }
+    if (!this.watching()) {
       // Nobody watches: stop the screencast, keep the tab. Agents go on (a pause by the person ends with the view).
       this.manualPause = false;
       this.takenFrom = null;
@@ -2112,11 +2114,13 @@ export class LiveView {
     if (!u) {
       const dir = fs.mkdtempSync(path.join(uploadRoot(), 'taskdesk-upload-'));
       fs.chmodSync(dir, 0o700);
-      const name = (typeof m.name === 'string' ? path.basename(m.name) : '').replace(/[\u0000-\u001f/\\]/g, '').slice(0, 120) || 'file';
+      // "." and ".." are no file names: the file would be its own folder or the uploads folder above it.
+      const base = (typeof m.name === 'string' ? path.basename(m.name) : '').replace(/[\u0000-\u001f/\\]/g, '').slice(0, 120);
+      const name = base && base !== '.' && base !== '..' ? base : 'file';
       u = { path: path.join(dir, name), bytes: 0 };
       v.uploads.set(m.id, u);
-      const gone = u.path;
-      setTimeout(() => fs.rmSync(path.dirname(gone), { recursive: true, force: true }), UPLOAD_KEEP_MS).unref();
+      // Its own temp folder goes, never a folder worked out from the name.
+      setTimeout(() => fs.rmSync(dir, { recursive: true, force: true }), UPLOAD_KEEP_MS).unref();
     }
     const buf = Buffer.from(m.data, 'base64');
     if (u.bytes + buf.length > UPLOAD_MAX) throw new Error(`Files up to ${UPLOAD_MAX / 1024 / 1024} MB.`);
@@ -2623,6 +2627,7 @@ const tabTasks: Map<string, Map<string, TabTask>> = (() => {
     return new Map();
   }
 })();
+const writeTabTasks = savedWhole(TAB_TASKS_FILE);
 let saveTimer: NodeJS.Timeout | null = null;
 function saveTabTasks() {
   if (saveTimer) return;
@@ -2630,7 +2635,7 @@ function saveTabTasks() {
     saveTimer = null;
     const o: Record<string, Record<string, TabTask>> = {};
     for (const [k, v] of tabTasks) o[k] = Object.fromEntries(v);
-    fs.promises.writeFile(TAB_TASKS_FILE, JSON.stringify(o), { mode: 0o600 }).catch(() => {});
+    writeTabTasks(JSON.stringify(o));
   }, 2_000);
   saveTimer.unref();
 }

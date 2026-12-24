@@ -556,23 +556,22 @@ struct StackDockCard: View {
     /// Centred under the card: the actions, the tiles between ← and →, and one line of status.
     private var foot: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Button(monitorMode ? tr("Question on the stack") : tr("Question or instructions")) { openTarget(nil) }
-                    .buttonStyle(.bordered)
+            CardFootGrid(line: false) {
+                Button { openTarget(nil) } label: { CardFootLabel(monitorMode ? tr("Question on the stack") : tr("Question or instructions")) }
+                    .cardFoot()
                     .accessibilityAddTraits(target == key(shownId) ? .isSelected : [])
                     .accessibilityHint(tr("Type it in the reply box; an option or Skip takes it along"))
                 if !monitorMode, let c = card, Stacks.waiting(c) {
-                    Button(tr("Skip")) { skip() }
-                        .buttonStyle(.bordered)
+                    Button { skip() } label: { CardFootLabel(tr("Skip")) }
+                        .cardFoot()
                         .disabled(inFlight.contains(c.id))
                 }
                 if decidedView, let c = card, let kind = Stacks.undoKind(c) {
-                    Button(kind == "undo" ? tr("Change answer") : tr("Ask to undo")) { Task { _ = await takeBack(c) } }
-                        .buttonStyle(.bordered)
+                    Button { Task { _ = await takeBack(c) } } label: { CardFootLabel(kind == "undo" ? tr("Change answer") : tr("Ask to undo")) }
+                        .cardFoot()
                         .disabled(undoing == c.id || Stacks.decisionPhase(c, inFlight: inFlight) == "saving")
                 }
             }
-            .font(.subheadline.weight(.semibold))
             HStack(spacing: 4) {
                 navButton("chevron.left", label: tr("Previous card")) { navigate(-1) }
                 tiles
@@ -748,8 +747,37 @@ struct StackDockCard: View {
         let wasWaiting = Stacks.waiting(c)
         let askedId = c.id
         error = nil
+        // The next card shows at once, before the server answers (it may first let a small model read the text, up to
+        // 8 s; web Stack.tsx `ask`). Text on the whole card without a "?" most likely decides it (Skip with the text as
+        // its note): it shows as decided (saving) meanwhile, like a pick.
+        let whole = wasWaiting && index == nil && card?.id == askedId && !inFlight.contains(askedId)
+        let likelyDecides = whole && !PastAnswer.asksSomething(text)
+        var ahead = pending
+        if likelyDecides {
+            ahead[askedId] = Stacks.PendingPick(option: Stacks.skip, label: tr("Instructions only"), note: text, skip: nil, rev: c.rev, at: Date().timeIntervalSince1970 * 1000)
+        }
+        let next = whole ? Stacks.next(Stacks.applyPendingPicks(rawCards, pending: ahead), skipped: [], from: askedId) : nil
+        let moved = whole && (likelyDecides || (next != nil && next != askedId))
+        if moved {
+            withAnimation(motion) {
+                if likelyDecides {
+                    pending = ahead
+                    inFlight.insert(askedId)
+                }
+                info = likelyDecides ? nil : (askedId, tr("The agent’s reply will appear on the card."))
+                advanceTo(next)
+            }
+        }
+        defer { if likelyDecides { inFlight.remove(askedId) } }
         do {
             let decided = try await ask(c, text, index)
+            if likelyDecides { pending.removeValue(forKey: askedId) }
+            if moved {
+                // A question after all: the card waits again and gets the agent's answer. A "?" read as a decision: no note.
+                if !decided && likelyDecides { info = (askedId, tr("The agent’s reply will appear on the card.")) }
+                if decided && info?.card == askedId { info = nil }
+                return true
+            }
             guard card?.id == askedId else { return true }
             if decided {
                 info = nil
@@ -766,7 +794,14 @@ struct StackDockCard: View {
             return true
         } catch {
             Haptics.error()
-            if card?.id == askedId { self.error = error.localizedDescription }
+            if likelyDecides { pending.removeValue(forKey: askedId) }
+            if moved {
+                // Back to the card, and the reply box points at it again: the caller puts the text back there.
+                info = nil
+                withAnimation(motion) { at = askedId }
+                setTarget(CardTarget(label: tr("Question or instructions · {card}", ["card": askedId]), card: key(askedId)) { t in await askNow(c, t, nil) ? .taken : .kept })
+            }
+            if moved || card?.id == askedId { self.error = error.localizedDescription }
             return false
         }
     }

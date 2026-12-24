@@ -284,6 +284,12 @@ final class MeshNetTests: XCTestCase {
 
         XCTAssertTrue(MeshNet.isRemovedError("meshclient: device removed from the network"))
         XCTAssertFalse(MeshNet.isRemovedError("meshclient: joining the mesh: context deadline exceeded"))
+        XCTAssertEqual(MeshNet.joinProblem("meshclient: joining the mesh: tsnet.Up: backend: authkey expired"),
+                       "the invite link has expired. Make a new one on a device that is already connected")
+        XCTAssertEqual(MeshNet.joinProblem("meshclient: joining the mesh: tsnet.Up: backend: AuthKey has already been used"),
+                       "the invite link was used already. Make a new one on a device that is already connected")
+        XCTAssertEqual(MeshNet.joinProblem("meshclient: joining the mesh: context deadline exceeded"),
+                       "meshclient: joining the mesh: context deadline exceeded")
 
         var tries = 0
         let expect = expectation(description: "removed notification")
@@ -303,5 +309,36 @@ final class MeshNetTests: XCTestCase {
             XCTAssertEqual(tries, 1, "a removed device must not retry")
         }
         await fulfillment(of: [expect], timeout: 2)
+    }
+
+    func testOnlyTheCurrentServerStartsWhileInFront() {
+        let a = MeshServer(control: "https://mesh.example.com", target: "taskdesk:5272")
+        let b = MeshServer(control: "https://other.example.com", target: "taskdesk:5272")
+        // The rule (the same as Android's MeshNode.mayStart).
+        XCTAssertTrue(MeshNet.mayStart(a, current: a, inFront: true, takeOver: false))
+        XCTAssertFalse(MeshNet.mayStart(b, current: a, inFront: true, takeOver: false), "a request of another saved server must not end the current node")
+        XCTAssertTrue(MeshNet.mayStart(b, current: a, inFront: true, takeOver: true), "a join takes over")
+        XCTAssertTrue(MeshNet.mayStart(b, current: a, inFront: false, takeOver: false), "a notification's button in the background")
+        XCTAssertTrue(MeshNet.mayStart(b, current: nil, inFront: true, takeOver: false))
+    }
+
+    func testARequestOfAnotherServerKeepsTheCurrentNode() async throws {
+        let a = MeshServer(control: "https://mesh.example.com", target: "taskdesk:5272")
+        let b = MeshServer(control: "https://other.example.com", target: "taskdesk:5272")
+        let d = UserDefaults.standard
+        let before = d.data(forKey: "mesh")
+        defer { if let before { d.set(before, forKey: "mesh") } else { d.removeObject(forKey: "mesh") } }
+        d.set(try JSONEncoder().encode(a), forKey: "mesh")
+        let e = MeshNet.Endpoint(listen: "127.0.0.1:40001", secret: String(repeating: "s", count: 32), ip: "100.64.0.9")
+        MeshNet.setCurrentForTests(e, server: a)
+        do {
+            _ = try await MeshNet.ensure(b)
+            XCTFail("a request of another saved server started its node")
+        } catch APIError.mesh(let msg) {
+            XCTAssertTrue(msg.contains("another server is open"), msg)
+        }
+        XCTAssertTrue(MeshNet.isRunning(for: a), "the current server's node keeps running")
+        let same = try await MeshNet.ensure(a)
+        XCTAssertEqual(same, e)
     }
 }

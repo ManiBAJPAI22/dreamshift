@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
-import { FORMATS, detectFormat, parseCsv, parseImport, readZip, type ImportFormat } from './pwimport.ts';
+import { FORMATS, detectFormat, parseCsv, parseImport, parseXml, readZip, type ImportFormat } from './pwimport.ts';
 
 // ---------- a tiny ZIP writer (deflate, or stored with `store`) ----------
 
@@ -527,6 +527,22 @@ test('Bitwarden JSON, KeePass XML, Proton Pass JSON, NordPass CSV, Enpass JSON: 
   assert.deepEqual(notes(read('enpass.json', buf(JSON.stringify(enpass)), 'enpass-json')), ['n\nSecurity answer: SECURITY_ANSWER', 'PIN: 9874']);
 });
 
+test('Proton Pass JSON: a 2FA code stored as an extra field is kept', () => {
+  const code = (fieldName: string, secret: string) => ({ fieldName, type: 'totp', data: { totpUri: `otpauth://totp/x?secret=${secret}` } });
+  const item = (type: string, content: object, extraFields: object[]) => ({ state: 1, data: { type, metadata: { name: 'x', note: '' }, extraFields, content } });
+  const login = (totpUri: string) => ({ itemUsername: 'u', password: 'p', urls: [], totpUri });
+  const r = read('data.json', buf(JSON.stringify({ encrypted: false, vaults: { v: { name: 'Personal', items: [
+    item('login', login(''), [code('2FA', 'AAAA'), code('Backup', 'BBBB')]),
+    item('login', login('otpauth://totp/x?secret=MAIN'), [code('2FA', 'AAAA')]),
+    item('note', {}, [code('2FA', 'AAAA')]),
+  ] } } })), 'protonpass-json');
+  assert.deepEqual(r.items.map((i) => [i.kind, i.totp, i.notes]), [
+    ['login', 'otpauth://totp/x?secret=AAAA', 'Backup: otpauth://totp/x?secret=BBBB'],
+    ['login', 'otpauth://totp/x?secret=MAIN', '2FA: otpauth://totp/x?secret=AAAA'],
+    ['note', undefined, '2FA: otpauth://totp/x?secret=AAAA'],
+  ]);
+});
+
 test('detectFormat: by content, whatever the file is called; unknown files give null', () => {
   assert.equal(detectFormat('whatever.txt', lines('name,url,username,password', 'a,https://a.example,b,c')), 'chrome-csv');
   assert.equal(detectFormat('x', buf('﻿Title,URL,Username,Password,Notes,OTPAuth\n')), 'apple-csv');
@@ -613,4 +629,35 @@ test('CSV: a comma inside an address stays, a comma before a new address splits'
   const urls = (cell: string) => parseImport('1p.csv', Buffer.from(`Title,Url,Username,Password,Archived\nW,"${cell}",jane@example.com,fake-pw,\n`)).items[0].urls;
   assert.deepEqual(urls('https://example.com/a?scope=openid,profile&ids=1,2'), ['https://example.com/a?scope=openid,profile&ids=1,2']);
   assert.deepEqual(urls('https://example.com,example.org/login'), ['https://example.com', 'example.org/login']);
+});
+
+test('KeePass XML: the additional websites of an entry come in too', () => {
+  // KeePassXC (browser integration) and KeePass2Android keep them as KP2A_URL, KP2A_URL_1, …
+  const entry = (fields: Record<string, string>) => `<Entry>${Object.entries(fields).map(([k, v]) => `<String><Key>${k}</Key><Value>${v}</Value></String>`).join('')}</Entry>`;
+  const xml = `<KeePassFile><Root><Group><Name>DB</Name>${entry({
+    KP2A_URL_1: 'https://login.example.org', KP2A_URL: 'https://example.net', Title: 'Work', Password: 'pw', URL: 'https://example.com', URL_NOTE: 'https://no.example.com',
+  })}${entry({ Title: 'App', Password: 'pw', KP2A_URL: 'androidapp://com.example.app' })}</Group></Root></KeePassFile>`;
+  const r = read('Database.xml', buf(xml), 'keepass-xml');
+  assert.deepEqual(r.items.map((i) => i.urls), [['https://example.com', 'https://login.example.org', 'https://example.net'], ['androidapp://com.example.app']]);
+});
+
+test('KeePass XML: NUL and lone surrogate numeric entities stay intact', () => {
+  const xml = Buffer.from('<KeePassFile><Root><Group><Name>G</Name><Entry><String><Key>Title</Key><Value>A&#0;&#xD800;&#55296;B</Value></String><String><Key>Password</Key><Value>pw</Value></String></Entry></Group></Root></KeePassFile>');
+  assert.equal(parseImport('k.xml', xml, 'keepass-xml').items[0].title, 'A&#0;&#xD800;&#55296;B');
+});
+
+test('parseXml: close tags with no open element of that name stay linear', () => {
+  // Each `</b>` used to walk every open `<a>` (quadratic: 80 000 of each took over 10 s). The bound is wide: the
+  // linear walk takes well under 100 ms here.
+  const n = 80000;
+  const started = performance.now();
+  const root = parseXml('<a>'.repeat(n) + '</b>'.repeat(n));
+  assert.ok(performance.now() - started < 2500, `took ${Math.round(performance.now() - started)} ms`);
+  assert.equal(root.kids[0]?.name, 'a');
+  const nested = parseXml('<r><x><y><z>t</x><w/></r>');
+  const r = nested.kids[0]!;
+  assert.deepEqual(r.kids.map((c) => c.name), ['x', 'w']);
+  assert.equal(r.kids[0]!.kids[0]!.kids[0]!.text, 't');
+  const stray = parseXml('<r><x></q>a</x><x>b</x></r>');
+  assert.deepEqual(stray.kids[0]!.kids.map((c) => c.text), ['a', 'b']);
 });

@@ -114,6 +114,7 @@ export const ES_CHAT: Record<string, string> = {
   "Approved with your passkey": "Aprobado con tu Passkey",
   "You replied below": "Has respondido abajo",
   "Answered by Dreamshift": "Respondido por Dreamshift",
+  "Done by itself": "Hecho por sí solo",
   "Show the whole card": "Mostrar toda la tarjeta",
   "Answered by {name}": "Respondido por {name}",
   "Fold the card": "Plegar la tarjeta",
@@ -628,7 +629,7 @@ export const ES_CHAT: Record<string, string> = {
   "Question on next step {n} · {label}": "Pregunta sobre el paso {n} · {label}",
   "Start {n} steps": "Iniciar {n} pasos",
   "Start 1 step": "Iniciar 1 paso",
-  "Start step 1": "Iniciar el paso 1",
+  "Start: {step}": "Iniciar: {step}",
   "Starts the ticked steps": "Inicia los pasos marcados",
   "Starts the first, recommended step": "Inicia el primer paso, el recomendado",
   "Question on option {n} · {label}": "Pregunta sobre la opción {n} · {label}",
@@ -691,4 +692,6 @@ export const ES_CHAT: Record<string, string> = {
   "Form": "Formulario",
   "Type it in the reply box": "Escríbelo en el campo de texto",
   "Field {n} of {of}": "Campo {n} de {of}",
+  "Sends when you are back online": "Se envía cuando vuelvas a estar en línea",
+  "It did not reach the server (the connection dropped or Dreamshift restarted). It goes out by itself once the connection is back; Retry sends it now.": "No llegó al servidor (se cortó la conexión o Dreamshift se reinició). Se envía solo cuando vuelva la conexión; Reintentar lo envía ahora.",
 };

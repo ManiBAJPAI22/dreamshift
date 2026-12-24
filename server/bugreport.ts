@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { uploadMayGo } from './routes/media.ts';
 import { readSafe } from './safefile.ts';
-import { DATA_DIR, addEvent, getEvents, getTask, type ChatEvent, type Task } from './store.ts';
+import { DATA_DIR, addEvent, getEvents, getTask, patchEvent, type ChatEvent, type Task } from './store.ts';
 import { isThinking } from '../web/toolitem.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { isMultiplayer, listPeople } from './people.ts';
@@ -101,7 +101,7 @@ const AUTH_SCHEME = /\b((?:[Bb]earer|Basic)\s+)(?!\[secret\])([^\s"',;]{8,})/g;
 // A quoted value, here and below, ends at the quote it began with, backslashes included: \"…\" is JSON in JSON. A line
 // that was cut may have none. A name that ends in _PWD / -PWD (MYSQL_PWD) is a password; a plain PWD or OLDPWD is the
 // shell's folder.
-const KEY_VALUE = /\b([A-Za-z0-9_-]*?(?:api[_-]?key|secret[_-]?key|private[_-]?key|passphrase|token|secret|password|passwd|pass|[_-]pwd|authorization|cookie|session)(?:\\*["'])?\s*[:=]\s*(?:[^\s\w"',;]*(?:Bearer|Basic|Token|Digest|ApiKey|Api-Key|Negotiate|NTLM)\s+)?)(?:(\\*["'])(?!\2).+?(?:(?<!\\)\2|$)|(?!\\+["'])[^\s"',;]{6,})/gim;
+const KEY_VALUE = /\b([A-Za-z0-9_-]*?(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key|private[_-]?key|passphrase|token|secret|password|passwd|pass|[_-]pwd|authorization|cookie|session)(?:\\*["'])?\s*[:=]\s*(?:[^\s\w"',;]*(?:Bearer|Basic|Token|Digest|ApiKey|Api-Key|Negotiate|NTLM)\s+)?)(?:(\\*["'])(?!\2).+?(?:(?<!\\)\2|$)|(?!\\+["'])[^\s"',;]{6,})/gim;
 // A secret flag with a space before its value, as command lines write it ("--password hunter2"; the `=` form is
 // KEY_VALUE's). The flag's name ends in the secret word ("--admin-password", "--github-token"), so "--max-tokens 4096"
 // and "--token-count 5" stay; a next flag is no value. keytool writes one dash ("-storepass", "-srckeypass").
@@ -112,6 +112,17 @@ const GH_SECRET = /(\bgh\s+secret\s+set\b[^\r\n]*?\s(?:--body|-b)(?:\s+|=))(?:(\
 const NETRC = /(\b(?:machine\s+\S+|default)(?:\s+(?:login|account|port)\s+\S+)*\s+password\s+)(?!\[secret\])(\S+)/g;
 // curl's "-u name:password" / "--user name:password": the password part. Only after curl: "docker run -u 1000:1000" is ids.
 const CURL_USER = /(\bcurl\b[^\r\n]*?\s(?:-u\s*|--user[\s=]+)(?:\\*["'])?[^\s:"']*:)(?!\[secret\])([^\s"']+)/g;
+// A password flag of a command line that has no long name with the secret word, only inside that command (up to ; & |
+// or the line's end): the MySQL tools' -p written onto the flag ("mysql -u app -pX"; "-p" alone asks for it, "-P 3306"
+// is the port), sshpass -p, docker/podman login -p and redis-cli -a / --pass. "ssh -p 22", "mkdir -p" and
+// "docker run -p 8080:80" stay.
+const CLI_PASS_BEFORE = [
+  String.raw`\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mysqlcheck|mysqlpump|mariadb(?:-dump|-admin|-import|-show|-check)?)(?![\w-])[^\r\n;&|]*?\s-p(?=\S)`,
+  String.raw`\bsshpass(?:\s+-(?:[fdP]\s*\S+|[ehvV]))*\s+-p\s*`,
+  String.raw`\b(?:docker|podman|nerdctl)\s+login\b[^\r\n;&|]*?\s-p\s*`,
+  String.raw`\bredis-cli\b[^\r\n;&|]*?\s(?:-a|--pass)\s+`,
+].join('|');
+const CLI_PASS = new RegExp(String.raw`((?:${CLI_PASS_BEFORE}))(?:(\\*["'])(?!\2).+?(?:(?<!\\)\2|$)|(?!\[secret\]|-)[^\s"';&|]+)`, 'g');
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The words this install knows that would name someone or something: people, Linux users, homes, hosts. */
@@ -160,6 +171,7 @@ export function mask(text: string, known: string[] = knownWords()): string {
     .replace(GH_SECRET, quoted)
     .replace(NETRC, '$1[secret]')
     .replace(CURL_USER, '$1[secret]')
+    .replace(CLI_PASS, quoted)
     .replace(KEY_VALUE, quoted)
     .replace(AUTH_SCHEME, '$1[secret]')
     .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
@@ -245,7 +257,7 @@ const asTyped = (s: string): string => {
  *  Each text is masked before it is cut, so a secret at the cut keeps no part of it. */
 export function trailOf(events: ChatEvent[], max = 40, masked?: (s: string) => string): string[] {
   const known = masked ? [] : knownWords();
-  const cut = (s: string, n: number) => (masked ?? ((t: string) => mask(t, known)))(s).slice(0, n);
+  const cut = (s: string, n: number) => clip((masked ?? ((t: string) => mask(t, known)))(s), n);
   const lines: string[] = [];
   for (const ev of events) {
     const at = new Date(ev.at).toISOString().slice(11, 19);
@@ -333,7 +345,7 @@ export type BuildInput = {
 
 const cleanClient = (c: ClientInfo | undefined): ClientInfo | undefined => {
   if (!c) return undefined;
-  const s = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined);
+  const s = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? clip(v.trim(), n) : undefined);
   const out: ClientInfo = { platform: s(c.platform, 20), version: s(c.version, 40), device: s(c.device, 80), screen: s(c.screen, 40), userAgent: s(c.userAgent, 300) };
   return Object.values(out).some(Boolean) ? (Object.fromEntries(Object.entries(out).filter(([, v]) => v)) as ClientInfo) : undefined;
 };
@@ -409,7 +421,7 @@ export function buildReport(input: BuildInput): Report {
   }
   if (include.errors) {
     // The client's performance lines go after its errors, each marked `perf:` (the schema stays as the receiver knows it).
-    const perf = (input.clientPerf ?? []).filter((x) => typeof x === 'string' && x.trim()).slice(-PERF_LINES).map((x) => `perf: ${m(x).slice(0, PERF_LINE_MAX)}`);
+    const perf = (input.clientPerf ?? []).filter((x) => typeof x === 'string' && x.trim()).slice(-PERF_LINES).map((x) => `perf: ${clip(m(x), PERF_LINE_MAX)}`);
     const client = [...clientErrorsOf(input.person).map(m), ...(input.clientErrors ?? []).filter((x) => typeof x === 'string').slice(-10).map((x) => clip(m(x), 2000)), ...perf];
     const service = serviceLinesFor(task?.id).map(m);
     if (client.length || service.length) report.errors = { ...(client.length ? { client } : {}), ...(service.length ? { service } : {}) };
@@ -516,8 +528,10 @@ export async function deliver(id: string, fetcher: Fetcher = fetch): Promise<Sto
 
 /** Stores a report the person sent and tries it at once. */
 export async function sendReport(input: BuildInput & { offerId?: string }, fetcher: Fetcher = fetch): Promise<Stored> {
-  const offered = input.offerId ? getStored(input.offerId) : null;
-  const id = offered && offered.status === 'offered' && (offered.person ?? null) === (input.person ?? null) ? offered.id : undefined;
+  // Only the person's own offer fills in the report: someone else's offer (its summary, source and chat) is not theirs.
+  const stored = input.offerId ? getStored(input.offerId) : null;
+  const offered = stored && (stored.person ?? null) === (input.person ?? null) ? stored : null;
+  const id = offered && offered.status === 'offered' ? offered.id : undefined;
   const report = buildReport({ ...input, id, source: input.source ?? offered?.report.source, summary: input.summary ?? offered?.report.summary, task: input.task ?? (offered?.task ? getTask(offered.task) : null) });
   const s: Stored = { id: report.report_id, person: input.person, task: input.task?.id ?? offered?.task, status: 'pending', at: Date.now(), tries: 0, report };
   saveStored(s);
@@ -546,7 +560,7 @@ export function startReportTimers() {
 /** Errors that are not Dreamshift's bugs: limits, the person's own stop, a computer that went away, sign-ins, a model
  *  the provider cannot run (#1600), a removed provider (#1369). */
 export function notABug(text: string): boolean {
-  return /usage limit|rate.?limit|quota|out of (?:credits|quota)|stopped by|you stopped|not logged in|not signed in|please run \/login|invalid api key|refused the key|overloaded|credit balance|went offline|is offline|not connected|is not installed|Claude Code (?:\d[\d.]* )?is too old|runs only on |cannot reach\. Move this task to |cannot run the model|Pick another model/i.test(text);
+  return /usage limit|rate.?limit|quota|out of (?:credits|quota)|stopped by|you stopped|not logged in|not signed in|please run \/login|invalid api key|refused the key|spending limit is used up|overloaded|credit balance|went offline|is offline|not connected|is not installed|Claude Code (?:\d[\d.]* )?is too old|runs only on |cannot reach\. Move this task to |cannot run the model|Pick another model/i.test(text);
 }
 
 const offered = new Map<string, number>();
@@ -587,6 +601,22 @@ export function offerReport(taskId: string, source: Exclude<ReportSource, 'manua
     proposal: { kind: 'bug', report: report.report_id },
   });
   return { ok: true };
+}
+
+/** Closes open bug-report offer cards (`proposal.kind === 'bug'`, optionally stopping before `beforeEventId`) when the
+ *  person moves on with a message or the task finishes with `report_done`, declining their stored offers so they never
+ *  reappear in the dock later. */
+export function closeOpenBugOffers(taskId: string, reason: string, beforeEventId?: string): number {
+  let closed = 0;
+  for (const e of getEvents(taskId)) {
+    if (beforeEventId && e.id === beforeEventId) break;
+    if (e.kind !== 'ask' || e.proposal?.kind !== 'bug' || e.answered || e.closed || e.hidden) continue;
+    const s = getStored(e.proposal.report);
+    if (s && s.status === 'offered') saveStored({ ...s, status: 'declined' });
+    patchEvent(taskId, e.id, { answered: true, closed: reason });
+    closed++;
+  }
+  return closed;
 }
 
 /**

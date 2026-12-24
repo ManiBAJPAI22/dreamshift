@@ -1,38 +1,21 @@
 // The services Dreamshift offers first, for the places that list a few instead of the whole catalog: the phone apps'
 // "Connect a service" (GET /api/logins `catalog`), the setup agent's brief (setupitems.ts "connectors") and the
-// connect task's brief (GET /api/connectors/prompt, connectprompt.ts). They come from the catalog's own sources, never
-// a list of their own: kit/featured.json in its order (docs/connectors-catalog.md "Featured"), each item one of our
-// setups (kit/connectors) or a registry name of the service's index (connectorindex.ts); a registry entry one of our
-// setups runs as well (same address or package) is that setup. An item the index does not have yet is left out.
-import fs from 'node:fs';
-import path from 'node:path';
+// connect task's brief (GET /api/connectors/prompt, connectprompt.ts). No list of their own: the catalog's most popular
+// entries (docs/connectors-catalog.md "Popularity"), built from our setups, the service's index of the official MCP
+// Registry (connectorindex.ts), GitHub's MCP Registry (connectorgithub.ts) and the popularity data
+// (connectorpopularity.ts); a registry entry one of our setups runs as well (same address or package) is that setup.
+// Until the index is there, only our setups come up.
 import { builtinManifests, runsOn, sameServer } from '../kit/lib/manifest.mjs';
-import { FEATURED_SIZE } from '../kit/lib/popularity.mjs';
+import { PICKS_SIZE } from '../kit/lib/popularity.mjs';
+import { catalogRows, topRows, wanted, type Catalog } from './connectorcatalog.ts';
+import { githubList } from './connectorgithub.ts';
 import { connectorIndex, type Manifest } from './connectorindex.ts';
-import { ROOT } from './routes/router.ts';
+import { popularityData } from './connectorpopularity.ts';
 
 /** How Connect goes (the phone apps act on it): login and none at once, key, app and account through a task. */
 export type How = 'login' | 'key' | 'app' | 'account' | 'none';
 /** One service: `id` is the connector's default name, `add` what `taskdesk add` and POST /api/connectors/connect take. */
 export type Pick = { id: string; title: string; about: string; how: How; add: string };
-
-let featuredItems: string[] | null = null;
-/** Tests: another featured list (null reads kit/featured.json again). */
-export function setFeatured(items: string[] | null) {
-  featuredItems = items;
-}
-/** kit/featured.json's items, read once (a broken file is no featured row, never an error). */
-export function featured(): string[] {
-  if (featuredItems) return featuredItems;
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(ROOT, 'kit', 'featured.json'), 'utf8')) as { featured?: unknown };
-    featuredItems = Array.isArray(j.featured) ? j.featured.filter((x): x is string => typeof x === 'string') : [];
-  } catch (e) {
-    console.log(`[connector-picks] kit/featured.json unreadable: ${(e as Error).message}`);
-    featuredItems = [];
-  }
-  return featuredItems;
-}
 
 export function howOf(m: Pick | Manifest): How {
   if ('how' in m) return m.how;
@@ -58,7 +41,7 @@ export function setupPicks(): Pick[] {
   return builtinManifests().map((m) => pickOf(m, m.id));
 }
 
-/** The manifest behind a featured item, a setup's id or a registry name (a registry entry a setup runs as well is the
+/** The manifest behind a setup's id or a registry name (a registry entry a setup runs as well is the
  *  setup), and what `add` takes for it. */
 function manifestFor(item: string): { m: Manifest; add: string } | null {
   const setups = builtinManifests();
@@ -70,19 +53,56 @@ function manifestFor(item: string): { m: Manifest; add: string } | null {
   return same ? { m: same, add: same.id } : { m: entry, add: item };
 }
 
-/** A featured item, a setup's id or a registry name as a pick. */
+/** A setup's id or a registry name as a pick. */
 export function pickFor(item: string): Pick | null {
   const f = manifestFor(item);
   return f ? pickOf(f.m, f.add) : null;
 }
 
-/** kit/featured.json's items as picks, in its order, each once: the first 10 that can run where the person's
- *  connectors run (`platform`; a setup for another computer is skipped and the next one comes up). */
-export function featuredPicks(platform: string = process.platform): Pick[] {
+// The catalog of every person (our setups, no team files, nobody's connectors), built again when its data changed.
+let built: { version: string; platform: string; catalog: Catalog } | null = null;
+function catalogFor(platform: string): Catalog {
+  const index = connectorIndex();
+  const gh = githubList();
+  const pop = popularityData();
+  // Never waits: what is not loaded yet comes with a later call. Fetches what is due too, not only the files: a fresh
+  // install where nobody opened the Connectors page yet had no domain ranks, and its picks went by stars alone.
+  index.ensure();
+  gh.ensure();
+  pop.ensure();
+  const version = `${index.version}.${gh.version}.${pop.version}`;
+  if (built?.version !== version || built.platform !== platform) {
+    built = { version, platform, catalog: catalogRows({ kit: builtinManifests(), registry: index.entries(), github: gh.entries(), pop, platform }) };
+    pop.ensure(wanted(built.catalog));
+  }
+  return built.catalog;
+}
+
+/** Waits (at most `ms`) until the picks can go by popularity: GitHub's list and the domain ranks are there (the
+ *  official registry's index takes a minute or more on a fresh install and does not change the top entries).
+ *  For briefs written once (the setup agent's): a brief built before the ranks ordered the services by stars. Off the
+ *  network (tests, TASKDESK_CONNECTOR_INDEX=off) nothing is on its way and it returns at once. */
+export async function picksReady(ms = 15_000): Promise<void> {
+  const index = connectorIndex();
+  const gh = githubList();
+  const pop = popularityData();
+  index.ensure();
+  gh.ensure();
+  pop.ensure();
+  await Promise.all([index.load(), gh.load(), pop.load()]).catch(() => {});
+  const end = Date.now() + ms;
+  while (Date.now() < end && (pop.ranksPending() || gh.pending())) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/** The catalog's most popular entries as picks, each once: the first 10 that can run where the person's connectors run
+ *  (`platform`; a setup for another computer is skipped and the next one comes up). */
+export function popularPicks(platform: string = process.platform): Pick[] {
   const out: Pick[] = [];
-  for (const item of featured()) {
-    if (out.length >= FEATURED_SIZE) break;
-    const f = manifestFor(item);
+  for (const r of topRows(catalogFor(platform), PICKS_SIZE * 2)) {
+    if (out.length >= PICKS_SIZE) break;
+    const f = manifestFor(r.e.id);
     if (!f || !runsOn(f.m, platform)) continue;
     const p = pickOf(f.m, f.add);
     if (!out.some((x) => x.add === p.add)) out.push(p);
@@ -92,7 +112,7 @@ export function featuredPicks(platform: string = process.platform): Pick[] {
 
 /** A pick by its id (the connector's default name, what GET /api/logins listed) or by what `add` takes. */
 export function findPick(id: string): Pick | null {
-  return featuredPicks().find((p) => p.id === id || p.add === id) ?? setupPicks().find((p) => p.id === id) ?? pickFor(id);
+  return popularPicks().find((p) => p.id === id || p.add === id) ?? setupPicks().find((p) => p.id === id) ?? pickFor(id);
 }
 
 // Connector names that do not start with the pick's id (older kits called Microsoft 365 "microsoft").

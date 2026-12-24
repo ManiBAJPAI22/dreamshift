@@ -1,4 +1,4 @@
-// Shared by featured-suggest.mjs and setups-drift.mjs (maintainer scripts, need the network): GitHub's MCP Registry,
+// Used by setups-drift.mjs (a maintainer script, needs the network): GitHub's MCP Registry,
 // the Majestic Million (CC BY 3.0, Majestic-12 Ltd) and monthly package downloads, read the way the service reads them
 // (server/connectorgithub.ts, server/connectorpopularity.ts).
 import { fromRegistry } from '../lib/manifest.mjs'

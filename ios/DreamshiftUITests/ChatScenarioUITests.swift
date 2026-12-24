@@ -103,7 +103,9 @@ final class ChatScenarioUITests: XCTestCase {
 
     /// Taps a text field, dismisses the simulator's first-run keyboard banner if shown, and types text.
     private func typeInto(_ field: XCUIElement, in app: XCUIApplication, text: String) {
-        field.tap()
+        // A tap on a field that already has the keyboard (a form's first field takes it when the card comes in) opens
+        // the edit menu ("AutoFill") over the card, and the first keys then went to closing it.
+        if !hasKeyboardFocus(field) { field.tap() }
         let cont = app.buttons["Continue"]
         if cont.waitForExistence(timeout: 2) {
             cont.tap()
@@ -111,6 +113,23 @@ final class ChatScenarioUITests: XCTestCase {
             field.tap()
         }
         field.typeText(text)
+    }
+
+    private func hasKeyboardFocus(_ element: XCUIElement) -> Bool {
+        (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+    }
+
+    /// Waits until the element stays at the same place for a moment and can be tapped: a tap computed while the chat
+    /// still moves lands where the element was, not where it is (a card that grows a Send row moves up).
+    private func waitUntilStill(_ element: XCUIElement, timeout: TimeInterval = 5) {
+        let end = Date().addingTimeInterval(timeout)
+        var last = element.exists ? element.frame : .null
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = element.exists ? element.frame : .null
+            if now == last, !now.isNull, element.isHittable { return }
+            last = now
+        }
     }
 
     /// Every scenario in `scripts/chat-canary.scenarios.json` must be covered here.
@@ -174,6 +193,10 @@ final class ChatScenarioUITests: XCTestCase {
         XCTAssertTrue(blue.waitForExistence(timeout: 10), "ask-multi Blue visible")
         waitUntilSettled(app)
         red.tap()
+        // The first tick adds the Send row under the options and the chat moves the card up: Blue is tapped only once
+        // it stands still, else the tap landed on the new "Send 1" and sent Red alone.
+        XCTAssertTrue(findButton(app, containing: "Send 1").waitForExistence(timeout: 10), "ask-multi Send 1 after the first tick")
+        waitUntilStill(blue)
         blue.tap()
         let send = findButton(app, containing: "Send 2")
         XCTAssertTrue(send.waitForExistence(timeout: 10), "ask-multi Send 2 button visible")
@@ -286,25 +309,28 @@ final class ChatScenarioUITests: XCTestCase {
         app.terminate()
     }
 
-    /// Scenario: ask-fields — the card shows a row per field and the reply box writes them ("Field 1 of 2 · Workspace"):
-    /// tap the first row, send "ACME-71" from the reply box (it moves on to the second field), send "PIN-4092" (the last
-    /// field of a card without options sends the form), verify the server receives the formatted reply.
+    /// Scenario: ask-fields — each row of the form holds its own text field (with a mic on its right) and the reply box
+    /// below writes to the same value ("Field 2 of 2 · Code"), as in the web chat e2e (`uiFillFields`): type "ACME-71"
+    /// into the first field itself and press return (it moves on to the second field and points the reply box there),
+    /// send "PIN-4092" from the reply box (the last field of a card without options sends the form), verify the server
+    /// receives the formatted reply. Since #5713 the rows are no longer buttons that only point the reply box at a field.
+    /// The row's `card-field-<i>` identifier sits on a stack, so SwiftUI hands it to the row's children: the text field is
+    /// found as `textFields["card-field-<i>"]` (its own `card-field-input-<i>` does not reach the accessibility tree).
     func testAskFieldsFillAndSend() throws {
         let h = try harness()
         let app = launch(task: "canary-ask-fields", pair: h.pair)
         XCTAssertTrue(findText(app, containing: "Canary: fill the form").waitForExistence(timeout: 20), "ask-fields card visible")
         waitUntilSettled(app)
-        let row0 = app.buttons["card-field-0"]
-        XCTAssertTrue(row0.waitForExistence(timeout: 10), "Workspace field row visible")
-        XCTAssertTrue(app.buttons["card-field-1"].waitForExistence(timeout: 10), "Code field row visible")
+        let field0 = app.textFields["card-field-0"]
+        XCTAssertTrue(field0.waitForExistence(timeout: 10), "Workspace field visible")
+        XCTAssertTrue(app.textFields["card-field-1"].waitForExistence(timeout: 10), "Code field visible")
         XCTAssertTrue(app.buttons["card-fields-send"].waitForExistence(timeout: 10), "the form's Send row visible")
-        row0.tap()
         XCTAssertTrue(findText(app, containing: "Field 1 of 2").waitForExistence(timeout: 10), "reply box points at the first field")
+        typeInto(field0, in: app, text: "ACME-71\n")
+        XCTAssertEqual(field0.value as? String, "ACME-71", "the first field keeps what was typed into it")
+        XCTAssertTrue(findText(app, containing: "Field 2 of 2").waitForExistence(timeout: 10), "return moved on to the second field")
         let box = app.textFields["composer-input"]
         XCTAssertTrue(box.waitForExistence(timeout: 10), "reply box visible")
-        typeInto(box, in: app, text: "ACME-71")
-        app.buttons["composer-send"].tap()
-        XCTAssertTrue(findText(app, containing: "Field 2 of 2").waitForExistence(timeout: 10), "reply box moved on to the second field")
         typeInto(box, in: app, text: "PIN-4092")
         attach(app, "scenario-ask-fields")
         app.buttons["composer-send"].tap()
@@ -385,7 +411,7 @@ final class ChatScenarioUITests: XCTestCase {
     }
 
     /// Scenario: done-next — the done card in the decision look (the "Done" tag, the step as a row with its tick box,
-    /// the foot's "Start step 1", Archive and "Question or instructions"); a tap on the row "Send the code" starts it at
+    /// the foot's "Start: Send the code", Archive and "Question or instructions"); a tap on the row "Send the code" starts it at
     /// once. Verify the server records the chosen step and its reply.
     func testDoneNextStepTap() throws {
         let h = try harness()
@@ -394,7 +420,7 @@ final class ChatScenarioUITests: XCTestCase {
         XCTAssertTrue(step.waitForExistence(timeout: 20), "done-next step row visible")
         waitUntilSettled(app)
         XCTAssertTrue(app.buttons["done-pick-0"].exists, "the step's tick box")
-        XCTAssertTrue(findButton(app, containing: "Start step 1").exists, "the foot's Start step 1")
+        XCTAssertTrue(app.buttons["done-start"].label.contains("Start: Send the code"), "the foot's Start names the step")
         XCTAssertTrue(app.buttons["done-instructions"].exists, "the foot's Question or instructions")
         attach(app, "scenario-done-next")
         step.tap()

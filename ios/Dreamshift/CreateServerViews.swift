@@ -25,8 +25,13 @@ struct SetupWizardView: View {
     // S3: the key field, sent once to the engine and emptied; never kept anywhere else.
     @State private var key = ""
     @State private var sentKey = false
+    // S4's Back until the engine says it left its plan step (KeyStep.taken), so S3 does not send the person back.
+    @State private var leftPlan = false
     // S4: Rent was pressed; on to the progress once the engine says it creates.
     @State private var renting = false
+    // The error on screen at the Rent click (an earlier try's, still shown after Try again) is not this try's answer:
+    // only a new one ends `renting` (the flow clears it first), as on the web (web/ServerWizard.tsx).
+    @State private var rentErr = ""
     // S7, S8, S9: on to the progress once, by themselves.
     @State private var autoOn = false
     @State private var showText = false
@@ -34,6 +39,8 @@ struct SetupWizardView: View {
     @State private var flash: String?
     // S5 and J1: the join.
     @State private var askJoin = false
+    /// A server Dreamshift created joined by itself once (`JoinOffer.auto`); after a failure the button connects.
+    @State private var autoJoined = false
     @State private var joining = false
     @State private var joinError: String?
     @State private var invite = ""
@@ -113,6 +120,14 @@ struct SetupWizardView: View {
         }
         .onChange(of: engine.model) { _, m in modelChanged(m) }
         .onChange(of: engine.watch?.phase) { _, _ in reported() }
+        // A server Dreamshift created (Create my server) joins without asking: the person picked it and paid for it, and a
+        // Not now there would leave a server nobody reaches. Once; a setup from a link or by hand still asks.
+        .onChange(of: engine.join, initial: true) { _, offer in
+            guard let offer, offer.auto, !autoJoined, !joining else { return }
+            autoJoined = true
+            if flow.at != .progress { jump(.progress) }
+            connect(offer)
+        }
         // The new server's join code: joined only on the person's yes, named with its address.
         .alert(tr("Connect to your new server?"), isPresented: $askJoin, presenting: engine.join) { offer in
             Button(tr("Connect")) { connect(offer) }
@@ -160,7 +175,10 @@ struct SetupWizardView: View {
             sentKey = false
             engine.act("cancel")
         }
-        if flow.at == .hostPlan { engine.act("back") }
+        if flow.at == .hostPlan {
+            leftPlan = true
+            engine.act("back")
+        }
         autoOn = false
         flash = nil
         withAnimation(.snappy) { flow = SetupFlow.back(flow) }
@@ -168,20 +186,23 @@ struct SetupWizardView: View {
 
     private func modelChanged(_ m: CreateModel?) {
         guard let m else { return }
-        // S3: once the engine read the account with the key (its plan step), on to S4.
-        if flow.at == .hostKey, sentKey, m.step == "plan", m.busy.isEmpty {
+        if leftPlan, m.step != "plan" { leftPlan = false }
+        // S3: once the engine read the account with the key (its plan step), on to S4. Only the engine's model counts
+        // (KeyStep): `sentKey` is gone after the app was closed, and a taken key must never sit on S3 in silence.
+        if flow.at == .hostKey, KeyStep.taken(step: m.step, busy: m.busy, creating: m.creating, leftPlan: leftPlan) {
             sentKey = false
             go(SetupFlow.Answers(byHand: false))
             return
         }
-        if sentKey, !m.error.isEmpty { sentKey = false }
+        if sentKey, !m.error.isEmpty, m.busy.isEmpty { sentKey = false }
         // S4: the Create started (it says `creating` at once): on to the progress, no way back into renting.
         if flow.at == .hostPlan, renting, m.creating || m.step == "creating" || m.step == "done" {
             renting = false
             go()
             return
         }
-        if renting, !m.error.isEmpty, m.step == "plan" { renting = false }
+        if renting, !m.error.isEmpty, m.step == "plan", m.error != rentErr { renting = false }
+        if renting { rentErr = m.error }
     }
 
     /// S7, S8, S9: once the new server reports its first step, the install has started: on to its progress.
@@ -208,7 +229,7 @@ struct SetupWizardView: View {
         case .whereTo?: whereScreen
         case .ownServer?: ownServerScreen
         case .host?: hostScreen
-        case .hostKey?: keyScreen
+        case .hostKey?: keyScreen.onAppear(perform: keyAppeared)
         case .hostPlan?: planScreen
         case .hostOther?: otherScreen
         case .manual?: manualScreen
@@ -230,7 +251,7 @@ struct SetupWizardView: View {
         case .hostOther?: return tr("Plenty of choice out there.")
         case .manual?: return tr("Take your time, I’ll wait here.")
         case .command?: return tr("One line, and the server does the rest.")
-        case .agent?: return tr("Your coding agent can handle this.")
+        case .agent?: return tr("Your AI agent can handle this.")
         case .progress?:
             let m = engine.model
             let w = engine.watch
@@ -238,7 +259,7 @@ struct SetupWizardView: View {
             let failed = w?.phase == "failed" || createFailed || engine.ended != nil
             let canConnect = engine.join != nil && !joining
             return failed ? tr("Hmm, something got stuck. Let’s look.") : canConnect ? tr("Your server is ready!") : tr("Grab a coffee, I’ll keep an eye on it.")
-        case .invite?: return tr("Welcome back!")
+        case .invite?: return tr("Welcome!")
         default: return nil
         }
     }
@@ -297,7 +318,7 @@ struct SetupWizardView: View {
                                badge: h.id == rec ? tr("Recommended") : "",
                                monogram: hostMonogram(h.id)) { host = h.id }
             }
-            SetupChoiceRow(selected: pick == "other", title: tr("Another hosting company"), subtitle: tr("AWS, Hostinger, OVHcloud and more, or let a coding agent do it."), systemImage: "ellipsis.circle") { host = "other" }
+            SetupChoiceRow(selected: pick == "other", title: tr("Another hosting company"), subtitle: tr("AWS, Hostinger, OVHcloud and more, or let an AI agent do it."), systemImage: "ellipsis.circle") { host = "other" }
             SetupPrimaryButton(title: tr(SetupFlow.screen(.host).primary)) {
                 if pick != "other" {
                     key = ""
@@ -352,6 +373,18 @@ struct SetupWizardView: View {
                     .font(.footnote.weight(.semibold)).foregroundStyle(Palette.inkMuted)
                     .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    /// S3 shown (also again, after the app was closed): the engine already took a key → S4; the engine not at this
+    /// company's key step → start it there, so the pasted key is taken (KeyStep, web/keystep.cases.json).
+    private func keyAppeared() {
+        let m = engine.model
+        if KeyStep.taken(step: m?.step, busy: m?.busy, creating: m?.creating ?? false, leftPlan: leftPlan) {
+            sentKey = false
+            go(SetupFlow.Answers(byHand: false))
+        } else if KeyStep.start(step: m?.step, provider: m?.provider, creating: m?.creating ?? false, who: who, known: true) {
+            engine.open(provider: who)
         }
     }
 
@@ -418,6 +451,7 @@ struct SetupWizardView: View {
             }
             SetupPrimaryButton(title: label, disabled: !ready || !(m?.busy.isEmpty ?? true), busy: renting) {
                 guard let m = engine.model, m.step == "plan", m.busy.isEmpty else { return }
+                rentErr = m.error
                 renting = true
                 engine.act("create")
             }
@@ -435,6 +469,8 @@ struct SetupWizardView: View {
         guard t.available else { return tr("Not offered in this location. Pick another location.") }
         var parts: [String] = []
         if !t.price.isEmpty { parts.append(tr("{price} a month.", ["price": t.price])) }
+        // A dearer size standing in for one not offered here (cloudcreate.cjs tiersIn `instead`).
+        if !t.instead.isEmpty, !t.sizeLabel.isEmpty { parts.append(tr("{instead} is not offered in {place}, so this is the {size}, which costs more.", ["instead": t.instead, "place": t.place, "size": t.sizeLabel])) }
         if let w = Self.tiers[t.id] { parts.append(tr(w.about)) } else if !t.note.isEmpty { parts.append(tr(t.note)) }
         return parts.joined(separator: " ")
     }
@@ -468,19 +504,19 @@ struct SetupWizardView: View {
         (engine.texts?.providers ?? []).filter { !SetupFlow.rent.contains($0.id) }
     }
 
-    /// S6: another hosting company (its steps), or a coding agent.
+    /// S6: another hosting company (its steps), or an AI agent.
     private var otherScreen: some View {
         let list = others
         let ids = list.map(\.id) + ["agent"]
         let pick = ids.contains(other) ? other : (ids.contains(flow.answers.other ?? "") ? flow.answers.other! : (ids.first ?? "agent"))
         return VStack(alignment: .leading, spacing: 14) {
-            heading(tr(SetupFlow.screen(.hostOther).title), tr("You create the server there yourself, with a short setup text from Dreamshift. Or a coding agent does it for you."))
+            heading(tr(SetupFlow.screen(.hostOther).title), tr("You create the server there yourself, with a short setup text from Dreamshift. Or an AI agent does it for you."))
             if list.isEmpty { SkeletonRows(count: 3) }
             ForEach(list) { p in
                 SetupChoiceRow(selected: pick == p.id, title: p.id == "other" ? tr("Any other hosting company") : p.name,
                                subtitle: p.id == "other" ? tr("Any server with Ubuntu 24.04.") : tr(p.place)) { other = p.id }
             }
-            SetupChoiceRow(selected: pick == "agent", title: tr("Let my coding agent do it"), subtitle: tr("Claude Code, Codex or another coding agent creates the server for you.")) { other = "agent" }
+            SetupChoiceRow(selected: pick == "agent", title: tr("Let my AI agent do it"), subtitle: tr("Claude Code, Codex or another AI agent creates the server for you.")) { other = "agent" }
             SetupPrimaryButton(title: tr(SetupFlow.screen(.hostOther).primary), disabled: list.isEmpty && pick != "agent") {
                 go(SetupFlow.Answers(other: pick))
             }
@@ -563,11 +599,11 @@ struct SetupWizardView: View {
         }
     }
 
-    /// S9: the prompt for a coding agent.
+    /// S9: the prompt for an AI agent.
     private var agentScreen: some View {
         let prompt = engine.texts?.prompt ?? ""
         return VStack(alignment: .leading, spacing: 14) {
-            heading(tr(SetupFlow.screen(.agent).title), tr("Paste this into Claude Code, Codex or another coding agent. It creates a server or uses one you have, and installs Dreamshift on it."))
+            heading(tr(SetupFlow.screen(.agent).title), tr("Paste this into Claude Code, Codex or another AI agent. It creates a server or uses one you have, and installs Dreamshift on it."))
             if prompt.isEmpty {
                 Skeleton(height: 120, radius: 10)
             } else {
@@ -610,7 +646,12 @@ struct SetupWizardView: View {
             } else if let m, createFailed {
                 Text(m.errorShown).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled)
                 if m.step == "plan" {
-                    Button(tr("Try again")) { jump(.hostPlan, commit: true) }.font(.subheadline.weight(.semibold))
+                    // Back to S4 with the Back it had before the rent (SetupFlow.retrace), as on the web.
+                    Button(tr("Try again")) {
+                        autoOn = false
+                        withAnimation(.snappy) { flow = SetupFlow.retrace(flow, ctx, to: .hostPlan) }
+                    }
+                    .font(.subheadline.weight(.semibold))
                 }
             } else {
                 HStack(alignment: .top, spacing: 10) {
@@ -623,7 +664,7 @@ struct SetupWizardView: View {
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading).raisedCard()
             }
             SetupPrimaryButton(title: joining ? tr("Connecting…") : tr(SetupFlow.screen(.progress).primary), disabled: !canConnect, busy: joining) {
-                askJoin = true
+                if let offer = engine.join, offer.auto { connect(offer) } else { askJoin = true }
             }
             // Start over: when it stopped, and where no Back leads out (a setup that was running when the app opened).
             if failed || !SetupFlow.canBack(flow) {
@@ -670,7 +711,7 @@ struct SetupWizardView: View {
             }
             SetupSecondaryButton(title: tr("Scan the QR code"), systemImage: "qrcode.viewfinder", disabled: joining) { scanning = true }
             if let joinError { Text(joinError).font(.footnote).foregroundStyle(Palette.danger).textSelection(.enabled) }
-            Text(tr("Where to find it: on a computer that already uses this server, open Settings › Environments › Add › Add computer. Or ask the person who set it up. On the server itself, {cmd} makes a new one.", ["cmd": "sudo taskdesk-join"]))
+            Text(tr("Where to find it: on a computer that already uses this server, open Settings › Environments › Add › Add computer. Or ask the person who set it up. Just installed the server? Its install printed one at the end. On the server itself, {cmd} makes a new one.", ["cmd": "sudo taskdesk-join"]))
                 .font(.caption).foregroundStyle(Palette.inkFaint)
             SetupPrimaryButton(title: joining ? tr("Connecting…") : tr(SetupFlow.screen(.invite).primary),
                                disabled: invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, busy: joining) { joinInvite() }
@@ -800,7 +841,7 @@ struct WatchView: View {
                         .font(.subheadline.weight(.semibold))
                 }
             }
-            Text(tr("This takes about 10 minutes. You can close the app: it goes on when you open it again."))
+            Text(tr("This takes 10 to 15 minutes. You can close the app: it goes on when you open it again."))
                 .font(.caption).foregroundStyle(Palette.inkFaint)
         }
     }

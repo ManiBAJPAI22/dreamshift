@@ -179,6 +179,8 @@
  "not checked yet": "noch nicht geprüft",
  "Not connected": "Nicht verbunden",
  "Not on this install": "Nicht in dieser Installation",
+ "Turned off for this whole install (TASKDESK_RETRO=off).": "Für diese ganze Installation ausgeschaltet (TASKDESK_RETRO=off).",
+ "Your server runs it.": "Dein Server macht das.",
  "Not reachable": "Nicht erreichbar",
  "not reachable": "nicht erreichbar",
  "Not ready": "Nicht bereit",
@@ -410,6 +412,7 @@
  "The server is not reachable right now. Check your phone's connection.": "Der Server ist gerade nicht erreichbar. Prüf die Verbindung deines Handys.",
  "Dreamshift is not reachable right now. Check your phone's connection.": "Dreamshift ist gerade nicht erreichbar. Prüf die Verbindung deines Handys.",
  "it is still starting": "es startet noch",
+ "another server is open in the app": "ein anderer Server ist in der App geöffnet",
  "{version} (build {build})": "{version} (Build {build})",
  "This app": "Diese App",
  "Apple's speech to text needs iOS 26.": "Apples Spracherkennung braucht iOS 26.",
@@ -537,5 +540,9 @@
   "Update": "Aktualisieren",
   "Channel: {channel}. The server and all your computers follow it from the next check (never back to an older version)": "Kanal: {channel}. Der Server und alle deine Computer folgen ab der nächsten Prüfung (nie zurück auf eine ältere Version)",
   "Moves to {channel}…": "Wechselt zu {channel}…",
-  "Too old to switch from here: update it there once": "Zu alt, um von hier zu wechseln: einmal dort aktualisieren"
+  "Too old to switch from here: update it there once": "Zu alt, um von hier zu wechseln: einmal dort aktualisieren",
+  "the invite link has expired. Make a new one on a device that is already connected": "der Einladungslink ist abgelaufen. Erstelle einen neuen auf einem Gerät, das schon verbunden ist",
+  "the invite link was used already. Make a new one on a device that is already connected": "der Einladungslink wurde schon benutzt. Erstelle einen neuen auf einem Gerät, das schon verbunden ist",
+  "Chats are shared on this server": "Chats sind auf diesem Server geteilt",
+  "Your teammates can read your chats and write in them. What they send waits for your OK: it reaches your agent only once you allow it.": "Deine Teammitglieder können deine Chats lesen und darin schreiben. Was sie senden, wartet auf dein OK: Es erreicht deinen Agenten erst, wenn du es erlaubst."
 }

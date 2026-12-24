@@ -55,6 +55,8 @@
  "Up to date · automatic · {channel}": "Aktuell · automatisch · {channel}",
  "Up to date · automatic": "Aktuell · automatisch",
  "Not on this install": "Nicht in dieser Installation",
+ "Turned off for this whole install (TASKDESK_RETRO=off).": "Für diese ganze Installation ausgeschaltet (TASKDESK_RETRO=off).",
+ "Your server runs it.": "Dein Server macht das.",
  "less than an hour ago": "vor weniger als einer Stunde",
  "{h} h ago": "vor {h} h",
  "{n} days ago": "vor {n} Tagen",
@@ -180,6 +182,7 @@
  "Offline: try again when your Dreamshift answers.": "Offline: Versuch es erneut, wenn dein Dreamshift antwortet.",
  "Started as a new chat": "Als neuer Chat gestartet",
  "Command sent": "Befehl gesendet",
+ "Back in Bots": "Zurück bei den Bots",
  "Back in Scheduled": "Zurück in Geplant",
  "Archived": "Archiviert",
  "Back in Active": "Zurück in Aktiv",
@@ -350,6 +353,7 @@
  "Connect a model": "Modell verbinden",
  "No AI model is connected yet. Connect one, then reply to go on.": "Noch ist kein KI-Modell verbunden. Verbinde eins, dann antworte, damit es weitergeht.",
  "it is still starting": "es startet noch",
+ "another server is open in the app": "ein anderer Server ist in der App geöffnet",
  "Dreamshift is not reachable right now. Check your phone's connection.": "Dreamshift ist gerade nicht erreichbar. Prüf die Verbindung deines Handys.",
  "{version} (build {build})": "{version} (Build {build})",
  "This app": "Diese App",
@@ -593,5 +597,7 @@
   "Port 443 is already used by another program": "Port 443 wird schon von einem anderen Programm genutzt",
   "The server has no public IPv4 address": "Der Server hat keine öffentliche IPv4-Adresse",
   "Port 443 is blocked from outside by a firewall in front of the server": "Port 443 wird von außen durch eine Firewall vor dem Server blockiert",
-  "The server could not set up the Dreamshift network": "Der Server konnte das Dreamshift-Netzwerk nicht einrichten"
+  "The server could not set up the Dreamshift network": "Der Server konnte das Dreamshift-Netzwerk nicht einrichten",
+  "the invite link has expired. Make a new one on a device that is already connected": "der Einladungslink ist abgelaufen. Erstelle einen neuen auf einem Gerät, das schon verbunden ist",
+  "the invite link was used already. Make a new one on a device that is already connected": "der Einladungslink wurde schon benutzt. Erstelle einen neuen auf einem Gerät, das schon verbunden ist"
 }

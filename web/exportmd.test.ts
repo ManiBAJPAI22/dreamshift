@@ -26,12 +26,52 @@ test('an interrupted code block does not swallow later turns in the Markdown exp
   assert.ok(md.includes('const b = 2;\n~~~\n\n## Done'));
 });
 
+test('an unfinished code block in a done summary leaves its checklist and later turns visible', () => {
+  const fence = '```';
+  const md = eventsToMarkdown({ title: 'Example', cwd: '', incognito: false }, [
+    ev({ kind: 'done', summary: `Example:\n${fence}js\nrun()`, todos: [{ text: 'Try the example', done: false }] }),
+    ev({ kind: 'user', by: 'person', mode: 'continue', text: 'Continue' }),
+  ]);
+  assert.ok(md.includes(`run()\n${fence}\n\n- [ ] Try the example\n\n## You\n\nContinue`));
+});
+
+test('an unfinished code block in a card leaves its options and later turns visible', () => {
+  const fence = '```';
+  const md = eventsToMarkdown({ title: 'Example', cwd: '', incognito: false }, [
+    ev({ kind: 'ask', question: 'Run this?', context: `Command:\n${fence}sh\nnpm test`, options: [{ label: 'Yes' }], links: [], commands: [] }),
+    ev({ kind: 'user', by: 'person', mode: 'continue', text: 'Continue' }),
+  ]);
+  assert.ok(md.includes(`npm test\n${fence}\n\n- [ ] Yes\n\n## You\n\nContinue`));
+});
+
+test('a code block in a decision card stays in its card and leaves the later turns visible', () => {
+  const fence = '```';
+  const yes = (note?: string) => ({ option: 0, label: 'Yes', reply: 'Yes', note, at: 1 });
+  const md = eventsToMarkdown({ title: 'Example', cwd: '', incognito: false }, [
+    ev({ kind: 'stack', title: 'Release', cards: [
+      { id: 'a', question: 'Deploy now?', state: 'decided', decision: yes(`Yes, after this:\n${fence}sh\nnpm test\n${fence}`) },
+      { id: 'b', question: `Keep this check?\n${fence}js\nif (!ok) return\n${fence}`, state: 'decided', decision: yes() },
+      { id: 'c', question: 'Tag it?', state: 'decided', decision: yes('as v2') },
+    ] }),
+    ev({ kind: 'user', by: 'person', mode: 'continue', text: 'Continue' }),
+  ]);
+  const card = (...lines: string[]) => lines.join('\n  ');
+  const list = [card('- Deploy now? — **Yes**', '> Yes, after this:', `> ${fence}sh`, '> npm test', `> ${fence}`), card('- Keep this check?', `${fence}js`, 'if (!ok) return', fence, '— **Yes**'), '- Tag it? — **Yes** (as v2)'];
+  assert.ok(md.includes(`## Release\n\n${list.join('\n')}\n\n## You\n\nContinue`));
+});
+
 test('an attachment stays outside an unfinished code block in a user message', () => {
   const text = '~~~js\nconst a = 1;\n\nAttached files (open them with the Read tool):\n- /tmp/shot.png (image #1)';
   const md = eventsToMarkdown({ title: 'Example', cwd: '', incognito: false }, [
     ev({ kind: 'user', by: 'person', mode: 'continue', text }),
   ]);
   assert.ok(md.includes('const a = 1;\n~~~\n\nAttached: `/tmp/shot.png`'));
+});
+
+test('picked elements stay in the Markdown export with typed text', () => {
+  const text = 'Bigger please\n\nElements picked in the local browser (each one\'s screenshot is the image named):\n- [image #1]: <a class="btn primary"> "Open B live"\n  selector: section > a.btn';
+  const md = eventsToMarkdown({ title: 'Example', cwd: '', incognito: false }, [ev({ kind: 'user', by: 'person', mode: 'continue', text })]);
+  assert.ok(md.includes('Bigger please\n\n<a class="btn primary"> "Open B live"'));
 });
 
 test('closed code blocks and inline backticks stay as written', () => {

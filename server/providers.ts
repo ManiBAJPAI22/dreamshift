@@ -38,7 +38,7 @@ import { claudeOptions, codexOptions, type OptionDescriptor } from '../web/model
 import { clip } from '../web/imagerefs.ts';
 import { kitBin, kitCommandLine, kitDir, kitLink } from './kitcmd.ts';
 import { AGENTS, agentSpec, learnedOptions, sessionModels, sessionOptions, type AcpSession, type AcpAgentSpec } from './acpagents.ts';
-import { acpBin, acpLoginCommand, authMethodsOf, learnedAll, mayProbe, notInstalled, probe } from './acpprobe.ts';
+import { acpBin, acpLoginCommand, authMethodsOf, learnedAll, mayProbe, notInstalled, probe, recheckProbe } from './acpprobe.ts';
 
 import { ENGINES, can, type Engine, type EngineCaps } from './engines.ts';
 export type { Engine } from './engines.ts';
@@ -131,7 +131,7 @@ type KindInfo = {
 };
 
 export const KINDS: Record<Kind, KindInfo> = {
-  claude: { label: 'Claude', engine: 'claude', fixedUrl: true, models: ['opus', 'sonnet', 'haiku', 'claude-fable-5-2'], hint: 'Your Claude account (switch accounts with taskdesk).' },
+  claude: { label: 'Claude', engine: 'claude', fixedUrl: true, models: ['opus', 'sonnet', 'claude-opus-5-6', 'claude-sonnet-5-6', 'haiku', 'claude-fable-5-2'], hint: 'Claude Code agent: sign in with your Claude plan (Pro or Max).' },
   openrouter: {
     label: 'OpenRouter',
     engine: 'claude',
@@ -166,7 +166,7 @@ export const KINDS: Record<Kind, KindInfo> = {
     fixedUrl: true,
     keyOptional: true,
     models: [''],
-    hint: 'A coding agent that speaks the Agent Client Protocol (Kiro, OpenCode, Cursor, Gemini CLI, GitHub Copilot, Grok Build, Pi, goose, Qwen Code, …), signed in with its own account.',
+    hint: 'An agent that speaks the Agent Client Protocol (Kiro, OpenCode, Cursor, Gemini CLI, GitHub Copilot, Grok Build, Pi, goose, Qwen Code, …), signed in with its own account.',
   },
   ollama: { label: 'Ollama', engine: 'claude', baseUrl: 'http://127.0.0.1:11434', keyOptional: true, models: [], hint: 'Local models in Ollama (0.14 or newer). Runs on Claude Code, or on Dreamshift\'s own agent loop without it.' },
   lmstudio: { label: 'LM Studio', engine: 'claude', baseUrl: 'http://127.0.0.1:1234', keyOptional: true, models: [], hint: 'Local models in LM Studio (0.4.1 or newer, server on). Runs on Claude Code, or on Dreamshift\'s own agent loop without it.' },
@@ -317,7 +317,7 @@ function checked(kind: Kind, baseUrl: string | undefined, key: string | undefine
   let name = keyless ? '' : (key ?? '').trim();
   if (name && !KEY_NAME.test(name)) throw new Error('The key name has only A-Z, 0-9 and _ (e.g. OPENROUTER_API_KEY).');
   // AGENT_… is the agents' own namespace (loginmethods.ts agentStoreKey): no other provider reads or writes a key there.
-  if (/^AGENT_/.test(name)) throw new Error('Key names that start with AGENT_ are for coding agents; pick another name.');
+  if (/^AGENT_/.test(name)) throw new Error('Key names that start with AGENT_ are for agents; pick another name.');
   if (kind === 'openrouter' && url !== info.baseUrl) throw new Error(`OpenRouter always uses ${info.baseUrl}.`);
   if ((kind === 'ollama' || kind === 'lmstudio') && !LOCAL.test(url)) throw new Error('Local models need an address on this computer (http://127.0.0.1:port).');
   if (kind === 'codex' && url && !HTTPS.test(url) && !LOCAL.test(url)) throw new Error('Give an https:// address, or leave it empty for OpenAI.');
@@ -449,7 +449,6 @@ export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' 
   if (patch.models) next.models = patch.models.map((m) => m.trim()).filter((m, j, a) => (m || next.kind === 'codex' || next.kind === 'antigravity' || next.kind === 'acp') && a.indexOf(m) === j);
   const dup = duplicateProviderError(next, list, id);
   if (dup) throw new Error(dup);
-  if (next.baseUrl !== list[i].baseUrl || next.key !== list[i].key || next.keyless !== list[i].keyless) providerShares.forget(id);
   invalidateProviderStatus(id);
   list[i] = next;
   save(list);
@@ -1539,6 +1538,17 @@ export function refusedModel(error: string | null | undefined): string | null {
   return error.match(/issue with the selected model \(([^)\n]+)\)/i)?.[1] ?? null;
 }
 
+/** Claude Code prints the same "[claude-code:unrecognized_model]" line as a mere notice for a Claude model newer than
+ *  itself, and runs it. With a model we list the line is never why a turn failed: without it the real reason shows, and a
+ *  bare crash is one again (crashRetryDelay). */
+export function dropModelNotice(error: string): string {
+  const rest = error.replace(/\[claude-code:unrecognized_model\] (\{[^\n]*\})\s*/g, (line, json: string) => {
+    const model = json.match(/"model"\s*:\s*"([^"\\\n]+)"/)?.[1];
+    return model && KINDS.claude.models.includes(model) ? '' : line;
+  });
+  return rest === error ? error : rest.replace(/\. stderr:\s*$/, '').trim();
+}
+
 /** What to tell the person about a model Claude Code cannot run on `p`: which model, why, and where to pick another
  *  (the task's model: ⌘⇧M, ⌘K → Model…). */
 export function cannotRunText(model: string, p: Provider, providers: Provider[] = listProviders()): string {
@@ -1637,7 +1647,7 @@ async function getJson(url: string, headers: Record<string, string> = {}): Promi
 }
 
 const short = (id: string) => (id.includes('/') ? id.split('/').slice(1).join('/') : id);
-const LABELS: Record<string, string> = { opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'Haiku 5.5', 'claude-fable-5-2': 'Fable 5.2', '': 'Default model' };
+const LABELS: Record<string, string> = { opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', 'claude-opus-5-6': 'Opus 5.6', 'claude-sonnet-5-6': 'Sonnet 5.6', haiku: 'Haiku 5.5', 'claude-fable-5-2': 'Fable 5.2', '': 'Default model' };
 
 /** The models a provider offers: its favourites first, then what its API lists (local models, OpenRouter's tool models).
  *  An ACP agent's are what `person`'s own sessions reported (acpprobe.ts keeps them per person). */
@@ -1724,7 +1734,10 @@ export async function providerModels(p: Provider, person?: string | null): Promi
     const listed = codexListed.find((m) => m.id === resolved);
     const options = optionsOf(resolved);
     const acpLabel = p.kind === 'acp' ? credentialSources(p, person).flatMap((who) => acpModelsOf(p, who)).find((m) => m.id === resolved)?.label : undefined;
-    return { provider: p.id, id, ...(id === defaultId && id ? { isDefault: true } : {}), label: LABELS[resolved] ?? (p.kind === 'antigravity' ? agyLabel(resolved) : undefined) ?? acpLabel ?? listed?.label ?? displayName(resolved) ?? (p.kind === 'openrouter' ? resolved : short(resolved)), ...(options?.length ? { options } : {}) };
+    const label = LABELS[resolved] ?? (p.kind === 'antigravity' ? agyLabel(resolved) : undefined) ?? acpLabel ?? listed?.label ?? displayName(resolved) ?? (p.kind === 'openrouter' ? resolved : short(resolved));
+    // An agent's default ('') next to the same model's own row: two rows with one name, so this one says it (#5802).
+    const named = p.kind === 'acp' && !id && resolved && ids.includes(resolved) ? `Default (${label})` : label; // i18n-ignore: a model's name
+    return { provider: p.id, id, ...(id === defaultId && id ? { isDefault: true } : {}), label: named, ...(options?.length ? { options } : {}) };
   });
   // A Codex list that did not answer is kept for 30 s only (MODELS_EMPTY_MS): with the usual 5 minutes, one slow start of
   // Codex left every picker with only "Default model" for that long.
@@ -1976,6 +1989,8 @@ const CACHEABLE_KINDS: ReadonlySet<Kind> = new Set(['antigravity', 'codex', 'ope
 export function providerStatus(p: Provider, person?: string | null, opts?: { cached?: boolean; refresh?: boolean }): Promise<ProviderStatus> {
   const key = `${p.id}\0${p.kind}\0${person ?? ''}`;
   const refresh = opts?.refresh === true;
+  // Check again: a fresh probe of the agent, not the one kept 10 minutes (a sign-in outside the sign-in terminal, #5803).
+  if (refresh && p.kind === 'acp' && p.agent) recheckProbe(p.agent, person);
   const useCache = opts?.cached === true && !refresh && CACHEABLE_KINDS.has(p.kind);
   const cacheable = CACHEABLE_KINDS.has(p.kind);
   if (useCache) {
@@ -2190,8 +2205,13 @@ export type CatalogEntry = {
   agent?: string;
   label: string;
   hint: string;
+  /** One short line for the welcome tour's AI account picker (web/tourmodel.ts and the phone apps' copies). */
+  short?: string;
   vendor?: string;
   docs?: string;
+  /** An agent that is on this machine or that Dreamshift can install (a pinned version with its release day); the
+   *  welcome tour lists only these. */
+  installable?: boolean;
   /** Its CLI is on this machine (agents, Codex, Antigravity); missing = nothing to install. */
   installed?: boolean;
   /** Not installed: the exact command an admin runs on a server (the pinned install scripts); a computer: none. */
@@ -2217,6 +2237,16 @@ export const catalogExisting = (providers: Provider[] = listProviders()): Catalo
   providers.map((p) => ({ id: p.id, kind: p.kind, name: p.name, ...(p.agent ? { agent: p.agent } : {}) }));
 
 /** Every kind and every known ACP agent, with what the wizard needs to offer it. Admin-only parts: `install`. */
+/** The tour's one-line hints of the main kinds (the agents keep theirs in acpagents.ts `short`). */
+const KIND_SHORT: Partial<Record<Kind, string>> = {
+  claude: 'Sign in with Claude Pro or Max.',
+  codex: 'Sign in with ChatGPT Plus or Pro.',
+  antigravity: 'Sign in with Google AI Pro or Ultra.',
+  openrouter: 'Any model, pay per token with a key.',
+  anthropic: 'LiteLLM, a gateway or an API.',
+};
+const localShort = (server: boolean) => (server ? 'Free models on this server.' : 'Free models on this computer.');
+
 export function providerCatalog(): CatalogEntry[] {
   const server = isServer();
   // The demo shows both: most agents installed, two not (the admin's install command).
@@ -2231,6 +2261,7 @@ export function providerCatalog(): CatalogEntry[] {
       kind,
       label: info.label,
       hint: info.hint,
+      short: kind === 'ollama' || kind === 'lmstudio' ? localShort(server) : KIND_SHORT[kind],
       ...(KIND_DOCS[kind] ? { docs: KIND_DOCS[kind] } : {}),
       ...(installed !== undefined ? { installed } : {}),
       ...(installed === false && server && script ? { install: `sudo ${DEPLOY}/scripts/${script}` } : {}),
@@ -2240,10 +2271,13 @@ export function providerCatalog(): CatalogEntry[] {
     };
   });
   const pins = pinnedAgents();
-  const agents: CatalogEntry[] = AGENTS.map((a) => {
+  // On a server an agent that is not installed and has no pin can never be installed there (Muse Code until its
+  // release day): no app lists it, not the welcome tour and not Settings › Add (one rule for every app, here).
+  const agents: CatalogEntry[] = AGENTS.flatMap((a) => {
     const installed = DEMO ? !demoMissing.has(a.id) : !!acpBin(a);
+    if (server && !DEMO && !installed && !pins.has(a.id)) return [];
     // Only an agent with a pin that has its release day (out 3 days) installs: install-acp-agent.sh refuses the rest.
-    return { kind: 'acp' as const, agent: a.id, label: a.label, hint: a.hint, vendor: a.vendor, ...(a.docs ? { docs: a.docs } : {}), installed, ...(!installed && server && pins.has(a.id) ? { install: `sudo ${DEPLOY}/scripts/install-acp-agent.sh ${a.id}` } : {}), multi: false };
+    return [{ kind: 'acp' as const, agent: a.id, label: a.label, hint: a.hint, short: a.short, vendor: a.vendor, ...(a.docs ? { docs: a.docs } : {}), installed, installable: installed || pins.has(a.id), ...(!installed && server && pins.has(a.id) ? { install: `sudo ${DEPLOY}/scripts/install-acp-agent.sh ${a.id}` } : {}), multi: false }];
   });
   return [...kinds, ...agents];
 }

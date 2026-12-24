@@ -38,6 +38,94 @@ struct PwOverview: Decodable {
     var toSetUp: [ToSetUp]?
     var anyComputer: Bool?
     var connected: [Connected]?
+    /// How to connect each password manager, step by step (server/pwguides.ts); nil on an older server.
+    var connectGuides: PwConnectGuides?
+}
+
+/// The Connect sheets' "Step by step" (server/pwguides.ts; the web's ConnectSteps, Android's ConnectGuide): English
+/// texts from the server, translated by `tr`.
+struct PwConnectGuides: Decodable { var managers: [PwConnectGuide] }
+struct PwConnectGuide: Decodable {
+    struct Link: Decodable { var label: String; var url: String }
+    var manager: String
+    var needs: [String]
+    var steps: [String]
+    var pitfalls: [String]
+    var links: [Link]
+}
+
+/// "Step by step" as a closed section of a Connect sheet: what you need, the steps in their order, what goes wrong.
+/// Loads the guide from GET /api/passwords (shimmer while it loads); nothing when the server has none.
+/// Launch arguments of the Connect sheets' simulator shots (scripts/ios-shots.sh pwguide).
+enum DemoShot {
+    /// `-demoPwAnchor top|center|bottom`: where the Connect sheet's form scrolls to in the open Step by step (it is at the end).
+    static var pwAnchor: UnitPoint? {
+        switch UserDefaults.standard.string(forKey: "demoPwAnchor") {
+        case "top": return .top
+        case "center": return .center
+        case "bottom": return .bottom
+        default: return nil
+        }
+    }
+}
+
+/// Scrolls a Connect sheet's form to the open Step by step (`DemoShot.pwAnchor`), once it has loaded.
+private struct DemoPwScroll: ViewModifier {
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.task {
+                guard let anchor = DemoShot.pwAnchor else { return }
+                try? await Task.sleep(for: .seconds(3))
+                proxy.scrollTo(ConnectGuideSection.bodyId, anchor: anchor)
+            }
+        }
+    }
+}
+
+extension View {
+    func demoPwScroll() -> some View { modifier(DemoPwScroll()) }
+}
+
+struct ConnectGuideSection: View {
+    static let bodyId = "connect-guide-body"
+    @EnvironmentObject var store: Store
+    let manager: String
+    @State private var guide: PwConnectGuide?
+    @State private var loading = true
+    /// `-demoPwGuide 1` (simulator shots, scripts/ios-shots.sh pwguide): open from the start.
+    @State private var open = UserDefaults.standard.bool(forKey: "demoPwGuide")
+
+    var body: some View {
+        Group {
+            if loading {
+                Section { ShimmerText(tr("Step by step")) }
+            } else if let g = guide {
+                Section {
+                    DisclosureGroup(tr("Step by step"), isExpanded: $open) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(tr("You need")).font(.subheadline.weight(.semibold))
+                            ForEach(g.needs, id: \.self) { t in Text("• " + tr(t)).font(.subheadline) } // i18n-ignore: bullet
+                            ForEach(Array(g.steps.enumerated()), id: \.offset) { i, t in
+                                Text("\(i + 1). " + tr(t)).font(.subheadline) // i18n-ignore: step number
+                            }
+                            Text(tr("If something goes wrong")).font(.subheadline.weight(.semibold)).padding(.top, 4)
+                            ForEach(g.pitfalls, id: \.self) { t in Text("• " + tr(t)).font(.subheadline).foregroundStyle(Palette.inkMuted) } // i18n-ignore: bullet
+                            ForEach(g.links, id: \.url) { l in
+                                if let u = URL(string: l.url) { Link(tr(l.label), destination: u).font(.subheadline) }
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 4)
+                        .id(Self.bodyId)
+                    }
+                }
+            }
+        }
+        .task {
+            defer { loading = false }
+            guide = (try? await store.api?.passwordsOverview())?.connectGuides?.managers.first { $0.manager == manager }
+        }
+    }
 }
 
 /// What an export file holds before it goes in (POST /api/passwords/preview).
@@ -371,7 +459,13 @@ struct PwDevicesSection: View {
             if let overview {
                 // The phone first, then each computer (web PasswordVaults.tsx `DeviceRow`): the platform's icon, the name,
                 // under it only what is missing; on the right linked · online · how it keeps its key, as icons.
-                deviceRow(icon: "iphone", kind: tr("Phone"), name: tr(P.phone), sub: overview.phone == true ? nil : tr("Not set up: open Passwords in the phone app")) {
+                // Not set up yet: this phone is where it happens, so the row sets it up itself (one Face ID).
+                deviceRow(icon: "iphone", kind: tr("Phone"), name: tr(P.phone), sub: overview.phone == true ? nil : tr("Not set up yet"), actions: overview.phone == true ? nil : AnyView(
+                    Button { Task { await setUpPhone() } } label: {
+                        if busy == "phone" { Text(tr("Setting up…")).shimmer() } else { Text(tr("Set up")) }
+                    }
+                    .disabled(busy != nil)
+                )) {
                     IconCell(symbol: nil); IconCell(symbol: nil)
                     IconCell(symbol: overview.phone == true ? "touchid" : nil, tip: tr("Set up: opens your vaults with Face ID and approves"))
                 }
@@ -462,6 +556,21 @@ struct PwDevicesSection: View {
             let host = try await api.computerSetUp(mac: t.mac)
             note = (true, tr("{host} is set up for your vaults.", ["host": host.isEmpty ? t.name : host]))
             await reload()
+        } catch { note = (false, error.localizedDescription) }
+    }
+
+    /// This phone's key for the vaults that ask you and website logins (LoginsKey.publish, the same as Website logins › Set up).
+    private func setUpPhone() async {
+        guard let api = store.api else { return }
+        busy = "phone"
+        note = nil
+        defer { busy = nil }
+        do {
+            let pub = try await LoginsKey.publish(api: api, replace: false)
+            note = (true, tr("This phone is set up (key {code}).", ["code": LoginsKey.code(pub)]))
+            await reload()
+        } catch MacGuardKey.Failure.cancelled {
+            return
         } catch { note = (false, error.localizedDescription) }
     }
 

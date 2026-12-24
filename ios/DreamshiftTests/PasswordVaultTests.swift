@@ -211,4 +211,40 @@ final class PasswordVaultTests: XCTestCase {
         XCTAssertEqual(session.value(vault, item, "notes"), "")
         XCTAssertEqual(session.value(vault, item, "card"), newCard.json())
     }
+
+    func testVaultTokenTrimsWhitespaceAndPadsA31ByteKey() throws {
+        func b64url(_ d: Data) -> String {
+            d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+        // A key whose first byte is zero lost it in tokens made before pwstore.ts padded them (ConnMint.vaultKey reads it too).
+        let full = Data([0]) + Data(repeating: 0x42, count: 31)
+        let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: full)
+        let vault = PwVault(slug: "personal", name: "Personal", level: "approval", publicKey: key.publicKey.x963Representation.base64EncodedString(), keep: nil, from: nil, items: [])
+        let payload = try JSONSerialization.data(withJSONObject: ["p": "alice", "v": "personal", "k": b64url(full.dropFirst())])
+        let parsed = try PwCrypto.key(fromToken: " \ntdv_\(b64url(payload))\n", person: "alice", vault: vault)
+        XCTAssertEqual(parsed.rawRepresentation, full)
+    }
+
+    @MainActor
+    func testSavePreservesSecondaryUrls() async throws {
+        let key = P256.KeyAgreement.PrivateKey()
+        let item = PwItem(id: "item02", kind: "login", title: "Example", urls: ["https://a.example", "https://auth.a.example", "androidapp://com.a"], hosts: ["a.example", "auth.a.example"], folder: nil, last4: nil, exp: nil, updatedAt: 0, archived: false, versions: 0, fields: [:])
+        let vault = PwVault(slug: "personal", name: "Personal", level: "approval", publicKey: key.publicKey.x963Representation.base64EncodedString(), keep: nil, from: nil, items: [item])
+        let session = PwSession()
+        session.page = PwPage(person: "alice", vaults: [vault])
+        session.openForTests(vault: vault.slug, key: key)
+        var body: [String: Any]?
+        let ok = await session.save(vault: vault, item: item, title: "Example", url: "https://login.a.example", values: [:]) { body = $0 }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(body?["urls"] as? [String], ["https://login.a.example", "https://auth.a.example", "androidapp://com.a"])
+    }
+
+    @MainActor
+    func testIsOpenChecksPerVaultRatherThanGlobalUnlocked() {
+        let session = PwSession()
+        session.openForTests(vault: "personal", key: P256.KeyAgreement.PrivateKey())
+        XCTAssertTrue(session.unlocked)
+        XCTAssertTrue(session.isOpen("personal"))
+        XCTAssertFalse(session.isOpen("work"))
+    }
 }

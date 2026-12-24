@@ -42,6 +42,10 @@ test('normSite: what the person types', () => {
   for (const suffix of ['github.io', 'github.io..', 'https://github.io/alice', 'a.run.app', 'co.uk']) assert.equal(normSite(suffix), null, suffix);
   assert.equal(normSite('alice.github.io'), 'alice.github.io');
   assert.equal(normSite('127.0.0.1'), '127.0.0.1');
+  assert.equal(normSite('müller.de'), 'xn--mller-kva.de');
+  assert.equal(normSite('https://müller.de'), 'xn--mller-kva.de');
+  assert.equal(normSite('Müller.DE/login'), 'xn--mller-kva.de');
+  assert.equal(normSite('сбербанк.рф'), 'xn--80abap1arsf.xn--p1ai');
 });
 
 test('onSite: the site and its subdomains, nothing that only ends the same', () => {
@@ -76,6 +80,11 @@ test('sitesOf lists sites with counts; account and email logins are marked', () 
   assert.ok(blockedSite('mail.google.com'));
   assert.ok(blockedSite('icloud.com'));
   assert.equal(blockedSite('stripe.com'), null);
+});
+
+test('blockedSite: Google, Gmail and YouTube are blocked under any country suffix', () => {
+  for (const site of ['google.de', 'accounts.google.co.uk', 'mail.google.com.br', 'youtube.com.br', 'gmail.de', 'youtube.co.uk']) assert.ok(blockedSite(site), site);
+  for (const site of ['notgoogle.com', 'google-analytics.com', 'googleapis.com', 'google.github.io', 'google.evil.example', 'stripe.de']) assert.equal(blockedSite(site), null, site);
 });
 
 test('storageForSite: https origins of the site only', () => {

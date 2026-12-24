@@ -176,6 +176,7 @@ export const DE_UNDO: Record<string, string> = {
   'Added a connector': 'Konnektor hinzugefügt',
   'Remove it in Connectors.': 'Entferne ihn unter „Konnektoren“.',
   'Removed a connector': 'Konnektor entfernt',
+  'Renamed a connector': 'Konnektor umbenannt',
   'Add it again in Connectors.': 'Füge ihn unter „Konnektoren“ wieder hinzu.',
   'Signed in a connector': 'Konnektor angemeldet',
   'Installed what Dreamshift needs': 'Installiert, was Dreamshift braucht',
@@ -187,7 +188,7 @@ export const DE_UNDO: Record<string, string> = {
   "Saved the server's Google client": 'Google-Client des Servers gespeichert',
   "Removed the server's Google client": 'Google-Client des Servers entfernt',
   "Changed a connector's level": 'Stufe eines Connectors geändert',
-  'Set it again in Connectors.': 'Stell sie in Connectors wieder um.',
+  'Set it again in Connectors.': 'Stell sie unter Konnektoren wieder um.',
 
   // Server browser
   'Changed the residential IP settings': 'Einstellungen für die Residential IP geändert',

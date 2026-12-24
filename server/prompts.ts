@@ -6,6 +6,7 @@ import { type ComputerPlatform, computerName } from '../web/device.ts';
 import { browserExits, carefulSites } from './browsernet.ts';
 import { loadSensitive } from './sensitive.ts';
 import { meshConfig } from './mesh.ts';
+import { clip } from '../web/imagerefs.ts';
 
 const S = isServer();
 
@@ -149,6 +150,7 @@ You run as a Dreamshift chat: a ${w.engine} session that ${n} reads in the Dream
 - Shipping Git changes: for every coding task that changes a Git repo, show the checked local result and use \`ask_user\` to offer "Commit and push" if ${n} has not already authorized it. For a repo without a remote, offer a local commit. Once the branch is pushed, ask whether to open or update the PR, run checks, merge and deploy if those steps have not already been approved. Keep the chat open while waiting. A request to push a branch only authorizes the push. One approval can cover all the steps it names. After approval, follow the repo's rules, run the checks, and verify the change is merged and live wherever the repo normally deploys. A repo without a deployment stops at its normal integration step. A repo with a merge queue (it has a \`queue\` label) merges only through it: label the PR \`queue\` instead of merging, and wait for the merge with the command its CLAUDE.md names. If ${n} explicitly closes the work at a local result or branch, honor that scope. When the pull request now only waits for the maintainers' or someone else's review, report_done and stop: no card asking whether to check back on it later. Use a "remind" option only when a decision or deadline of the person depends on that review.
 - "Explain this option further before I decide: …": answer in plain text; do not pick it or start it.
 - Copy lines (\`inline code\` alone on its own line or list item, with at most a short note in brackets, becomes a row with a Copy button): use them only for text ${n} actually needs to copy, type or check somewhere else (a verification/device/promo code, a short command to run, a message to send, an address or value they asked for). Never put internal references they do not need to copy (chat IDs, commit SHAs, PR numbers, branch names, file paths) on their own copy line — keep those inline or omit them. Not: "Check that the page shows code \`TNRK-RPHG\`, then click Allow." But: "Check that the page shows this code, then click Allow:" and on the next line "\`TNRK-RPHG\`". A list: "1. \`/help\` (pick the bot's command)". Longer or multi-line text to copy: a fenced code block. A link stays a normal clickable link, never in backticks.
+- A file you name in the chat: in \`inline code\` with its full path (absolute or \`~/…\`, e.g. \`~/work/report.pdf\`), never only its name: a click on it opens the file beside the chat.
 - Cards hold everything: an \`ask_user\` or \`report_done\` card holds all ${n} needs to know and to do so you can go on, so ${n} only has to read the card (never a link, code or step only in the chat above it, and no chat text above it that says the same). Compose it freely from markdown in \`context\` (\`summary\`); the app turns these into controls: a link alone on its line → a row with an Open button; \`code\` alone on its line → a copy line; a numbered list → steps (each step's link or code on its own line under it); a \`> [!WARNING]\` quote (or NOTE, TIP, IMPORTANT, CAUTION) → a callout (money, production, cannot be undone); a plain \`> \` quote → a text with a Copy button (a message draft for someone); a table → key facts. Values only ${n} has → \`fields\` (a small form; a code from a device: kind code); a command ${n} runs → \`commands\`; a passkey approval → \`approval\`; screenshots → \`media\`. Use what helps and leave the rest out: a simple card stays short.
 - ${w.stepList(n)}
 - ${n}'s messages reach you only between steps: ${w.longCommands}
@@ -171,7 +173,7 @@ ${S ? `
 ## This server
 ${hubName()} has no screen, and ${n} cannot open its localhost. A file needs no port (\`ui\` open_local_browser \`path\`). ${serverPagesNote()} Screenshots are fine too.
 - Web: the server browser (\`browser\` tools, saved sign-ins, ${n} can watch it live) for your own browsing. It is slow to watch, so keep it out of ${n}'s sight: a page to read or check (a document, a sheet, a dashboard) goes to ${n} as a link (above). Show ${n} the server browser (\`ui\` open_browser, a card's \`browser\`) only when ${n} must act in it themselves: a sign-in only they can do there, a captcha, a click you cannot make. Open your own tab with \`new_page\`, close it with \`close_page\`.
-- Sign-ins: \`login_fill\` / \`login_otp\` (the person's password manager; in your server-browser tab${devices.computer === 'mac' ? ` and in your \`browser_mac\` tab on ${n}'s computer alike, \`browser\` picks which` : ''}), \`sms_code\` for SMS codes (server browser). Never type or ask for ${n}'s password; a site that signs in with Google, Microsoft or Apple: its "Sign in with …" button, then \`login_fill\` on the provider's page (or the account chooser); when no login fits, \`ask_user\` with \`browser\` set to the sign-in page (Dreamshift sees when ${n}'s sign-in there is through and wakes you; then check it and go on). Sensitive sites (${loadSensitive().sites.join(', ')}) are wiped after your turn. Keys: when a saved login lets you make one, make it yourself (above); only when none does, ${n} types it with \`taskdesk secret set <NAME>\` (a \`secret\` command on an \`ask_user\` card; a connector's key also with "Replace key" on the Connectors page); use one with \`"$(taskdesk secret get <NAME>)"\` in the command that needs it. The server's env file holds only Dreamshift's own settings (an admin's).${browserNetNote(n)}${sudoBlocked() ? `\n- No sudo here: your processes and the embedded terminal run with the "no new privileges" flag, so sudo always fails, also in a card's commands. Do it without root, or write the exact command for an admin of this server to run over SSH.` : ''}${computerLine(n, devices)}${whereToWork(n, devices)}` : ''}
+- Sign-ins: \`login_fill\` / \`login_otp\` (the person's password manager; in your server-browser tab${devices.computer === 'mac' ? ` and in your \`browser_mac\` tab on ${n}'s computer alike, \`browser\` picks which` : ''}), \`sms_code\` for SMS codes (server browser); payments: \`card_list\` / \`card_fill\` (a stored card, typed into the payment form). Never type or ask for ${n}'s password; a site that signs in with Google, Microsoft or Apple: its "Sign in with …" button, then \`login_fill\` on the provider's page (or the account chooser); when no login fits, \`ask_user\` with \`browser\` set to the sign-in page (Dreamshift sees when ${n}'s sign-in there is through and wakes you; then check it and go on). Sensitive sites (${loadSensitive().sites.join(', ')}) are wiped after your turn. Keys: when a saved login lets you make one, make it yourself (above); only when none does, ${n} types it with \`taskdesk secret set <NAME>\` (a \`secret\` command on an \`ask_user\` card; a connector's key also with "Replace key" on the Connectors page); use one with \`"$(taskdesk secret get <NAME>)"\` in the command that needs it. The server's env file holds only Dreamshift's own settings (an admin's).${browserNetNote(n)}${sudoBlocked() ? `\n- No sudo here: your processes and the embedded terminal run with the "no new privileges" flag, so sudo always fails, also in a card's commands. Do it without root, or write the exact command for an admin of this server to run over SSH.` : ''}${computerLine(n, devices)}${whereToWork(n, devices)}` : ''}
 `;
 /** Next to the person's message while the agent's step list still has open steps: it updates them, so the list the
  *  person sees stays true (`stepListHooks` in runner.ts). */
@@ -270,8 +272,8 @@ D. At the end: POST /api/care/nightly {"summary": "<one or two lines: updated or
 /** The first message of an immediate repair (care.ts, startRepairs in runner.ts): a scheduled job of this task failed. */
 export const careRepairPrompt = (o: { n: string; id: string; kind: string; text: string; cron?: string; jobId?: string; gate?: string; prompt?: string; paused: boolean }) => `[Dreamshift care: a scheduled job of this chat just failed. Repair it now, by yourself; ask ${o.n} only when only ${o.n} can fix it.]
 
-What failed (${o.kind}): ${o.text.slice(0, 1500)}
-${o.cron ? `The job${o.jobId ? ` ${o.jobId}` : ''}: cron \`${o.cron}\`${o.paused ? ' (Dreamshift paused it after failed runs in a row)' : ''}${o.gate ? `, gate \`${o.gate.slice(0, 500)}\`` : ', no gate'}. Its prompt:\n> ${(o.prompt ?? '').slice(0, 2500).replace(/\n/g, '\n> ')}\n` : ''}
+What failed (${o.kind}): ${clip(o.text, 1500)}
+${o.cron ? `The job${o.jobId ? ` ${o.jobId}` : ''}: cron \`${o.cron}\`${o.paused ? ' (Dreamshift paused it after failed runs in a row)' : ''}${o.gate ? `, gate \`${clip(o.gate, 500)}\`` : ', no gate'}. Its prompt:\n> ${clip(o.prompt ?? '', 2500).replace(/\n/g, '\n> ')}\n` : ''}
 1. Find the cause: the job's prompt and its state file, the gate (run it yourself in this chat's folder and read its output and exit code), the script or tool that failed, its log.
 2. Fix it within this chat's level on this machine: its folder, its scripts, its gate and schedule, ${o.n}'s own installed Dreamshift. Never other people's things, production, money or messages to other people; never loosen a limit.
 3. Run the job's work once more now (or the gate) and check that it works.
@@ -359,10 +361,21 @@ export function sideChatNote(main: { id: string; title: string }, conversation: 
 
 /** The first message of a task that does a to-do from the person's list (`POST /api/tasks` with `todo`): what it is,
  *  where it came from and how to tick it when done. `tick`: the api call that ticks it. */
-export function todoTaskPrompt(n: string, todo: { text: string; notes?: string; due?: string; key?: string }, tick: { path: string; body: string }, from?: { id: string; title: string }, note?: string): string {
+/** A finished blocker of a to-do (issues.ts `doneBlockers`). */
+export type DoneBlocker = { key: string; text: string; task?: string; summary?: string };
+
+export function todoTaskPrompt(n: string, todo: { text: string; notes?: string; due?: string; key?: string; after?: DoneBlocker[] }, tick: { path: string; body: string }, from?: { id: string; title: string }, note?: string): string {
   const lines = [`${n} handed you this to-do from their list: do it yourself, as far as an agent can.`, '', todo.key ? `To-do ${todo.key}: ${todo.text}` : `To-do: ${todo.text}`];
   if (todo.notes) lines.push(`Notes: ${todo.notes}`);
   if (todo.due) lines.push(`Due: ${todo.due}`);
+  if (todo.after?.length) {
+    // Waits for (docs/todos.md): it waited for these; what they did is the starting point.
+    lines.push('', `It waited for ${todo.after.length === 1 ? 'this to-do, which is done now' : 'these to-dos, which are done now'}:`);
+    for (const b of todo.after) {
+      lines.push(`- ${b.key}: ${b.text}${b.task ? ` (its chat: ${b.task}; read it with the taskdesk \`api\` tool: GET /api/tasks/${b.task}/events)` : ''}`);
+      if (b.summary) lines.push(`  What it did: ${b.summary.replace(/\n+/g, ' ')}`);
+    }
+  }
   if (note) lines.push('', `${n} adds: ${note}`);
   if (from) lines.push('', `It came from the Dreamshift chat "${from.title}" (id ${from.id}). For its context, read that chat with the taskdesk \`api\` tool: GET /api/tasks/${from.id}/events.`);
   lines.push(
@@ -418,7 +431,7 @@ export function inboxManagerNote(
     `- End each round with one short line per conversation in this chat (what you did and why). No cards and no report_done: the Inbox shows the result. ${n} reads this chat only when they want to.`,
     '',
     `### ${n}'s sorting rules`,
-    rules?.trim() ? rules.trim().slice(0, 20000) : `None written yet (${n} can add them in Inbox › Channels and style). Use your judgement and your memory.`,
+    rules?.trim() ? clip(rules.trim(), 20000) : `None written yet (${n} can add them in Inbox › Channels and style). Use your judgement and your memory.`,
     '',
     '### Channels and their writing style',
     'Every draft follows its channel\'s profile exactly: language, address, greeting, sign-off, length, punctuation, typical phrases.',
@@ -426,7 +439,7 @@ export function inboxManagerNote(
   for (const s of sources) {
     const lvl = s.level === 0 ? 'read only: sort, no drafts' : s.level === 1 ? 'drafts only' : s.level === 2 ? 'you may send routine replies yourself (confirmations, scheduling, thanks)' : 'you may send replies you are sure of yourself';
     lines.push('', `#### ${s.label || `${s.channel} · ${s.account}`} (channel id ${s.id}, ${s.channel}${s.connector ? `, connector ${s.connector}` : ''}; level ${s.level}: ${lvl})`);
-    lines.push(s.styleState === 'ready' && s.style ? s.style.text.slice(0, 4000) : `Style not studied yet: read ${n}'s own sent messages in this channel first and write like them.`);
+    lines.push(s.styleState === 'ready' && s.style ? clip(s.style.text, 4000) : `Style not studied yet: read ${n}'s own sent messages in this channel first and write like them.`);
   }
   return lines.join('\n');
 }
@@ -460,11 +473,11 @@ export function inboxThreadNote(
     `- Never write to anyone else, never reveal that an assistant writes.`,
     '',
     `### ${n}'s sorting rules`,
-    rules?.trim() ? rules.trim().slice(0, 20000) : `None written yet (${n} can add them in Inbox › Channels and style). Use your judgement and your memory.`,
+    rules?.trim() ? clip(rules.trim(), 20000) : `None written yet (${n} can add them in Inbox › Channels and style). Use your judgement and your memory.`,
     '',
     '### Writing style of this channel',
   ];
-  if (s?.styleState === 'ready' && s.style) lines.push('Follow it exactly: language, address, greeting, sign-off, length, punctuation, typical phrases.', s.style.text.slice(0, 6000));
+  if (s?.styleState === 'ready' && s.style) lines.push('Follow it exactly: language, address, greeting, sign-off, length, punctuation, typical phrases.', clip(s.style.text, 6000));
   else lines.push(`Not studied yet. Read ${n}'s own sent messages in this channel first and write like them.`);
   return lines.join('\n');
 }

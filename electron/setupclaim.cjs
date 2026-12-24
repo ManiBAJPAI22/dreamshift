@@ -26,8 +26,8 @@
   const AAD = 'taskdesk-setup/v1';
   /** The Dreamshift team's setup relay (setup-relay/README.md). A server can use another with TASKDESK_SETUP_RELAY. */
   const RELAY = 'https://setup-relay.taskdesk.dev/api/taskdesk-setup/v1';
-  const WATCH_PAGE = 'https://taskdesk.dev/setup/';
-  const INSTALL_URL = 'https://taskdesk.dev/install.sh';
+  const WATCH_PAGE = 'https://dreamshift.dev/setup/';
+  const INSTALL_URL = 'https://dreamshift.dev/install.sh';
   /** How long a claim lives (the relay deletes it then too). */
   const CLAIM_HOURS = 48;
   const TOKEN_RE = /tdc1_([A-Za-z0-9_-]{22})_([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/;
@@ -325,12 +325,14 @@
       `Create a new server for Dreamshift ${p.id === 'other' ? 'at the cloud provider I use' : `at ${p.name}`}, with its CLI or API.`,
       '',
       'Requirements:',
-      `- Ubuntu 24.04, ${p.plan ? `${p.plan} (${SIZE})` : SIZE}, or the nearest plan above it; a public IPv4 address; a region near me.`,
+      `- Ubuntu 24.04, ${p.plan ? `${p.plan} (${SIZE})` : SIZE}, or the nearest plan above it; a public IPv4 address; a region near me (ask me where I am if you cannot tell).`,
       p.kind === 'line'
         ? `- This provider has no user-data field: once the server runs, run the line below on it as root (its console, or SSH if I gave you access). Do not change it.`
         : `- Pass the ${what} below exactly as it is as the server's user data${p.field && p.id !== 'other' ? ` (in the console: ${p.field})` : ''}. Do not change it.`,
-      ...(p.fw ? [`- Open ${PORTS} in the provider's firewall in front of the machine.`] : []),
-      '- Use my existing login for the CLI. If it is not installed or not signed in, tell me what to run. Never ask me to paste an API token into the chat, and never print one.',
+      p.fw
+        ? `- Open ${PORTS} in the provider's firewall in front of the machine.`
+        : `- No SSH key and no firewall rules are needed: the install sets up the server's own firewall, and the app connects without SSH. If you put a provider firewall in front anyway, open ${PORTS} from anywhere.`,
+      '- Use my existing login for its CLI, or its API with a token I already stored (an environment variable or the CLI\'s config). If neither is there, tell me what to run. Never ask me to paste an API token into the chat, and never print one.',
       '- Before you create anything that costs money, tell me the plan and its monthly price and wait for my OK.',
       '',
       'You are done once the server is created and running with this user data: tell me its IP address. The Dreamshift desktop app on my computer watches the install (10 to 15 minutes) and connects to the server by itself once the server reports that it is ready.',
@@ -357,7 +359,7 @@
       '',
       `A) I already have a server and you can reach it over SSH (ask me for its address if you do not know it): Ubuntu 24.04, ${SIZE} or more, a public IPv4 address, fresh or only for Dreamshift (the install adds Docker, a firewall and automatic updates). Run "The line" below on it as root, unchanged. It takes 10 to 15 minutes: start it in the background (for example nohup bash -c '<the line>' >/dev/null 2>&1 &) and follow /var/log/taskdesk-bootstrap.log instead of waiting on the SSH session.`,
       '',
-      `B) No server yet: create one at the cloud provider I use, with its CLI or API: Ubuntu 24.04, ${SIZE} or the nearest plan above it, a public IPv4 address, a region near me, and "The user data" below as its user data (cloud-init), unchanged. If I have no provider yet, suggest DigitalOcean, Hetzner or Vultr and ask me which one.`,
+      `B) No server yet: create one at the cloud provider I use, with its CLI or API: Ubuntu 24.04, ${SIZE} or the nearest plan above it, a public IPv4 address, a region near me (ask me where I am if you cannot tell), and "The user data" below as its user data (cloud-init), unchanged. If I have no provider yet, suggest DigitalOcean, Hetzner or Vultr and ask me which one.`,
       '',
       'Either way:',
       `- Open ${PORTS} from anywhere in any firewall the provider puts in front of the server.`,

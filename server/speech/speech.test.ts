@@ -98,11 +98,43 @@ test('cloud: each provider gets its own address, key header and fields', () => {
   assert.equal(customUrl('http://x/v1/audio/transcriptions'), 'http://x/v1/audio/transcriptions');
 });
 
+test('a custom speech address keeps a version inside its path (DeepInfra: …/v1/openai), a whole path and a query as typed', () => {
+  assert.equal(customUrl('https://api.deepinfra.com/v1/openai'), 'https://api.deepinfra.com/v1/openai/audio/transcriptions');
+  assert.equal(customUrl('https://api.deepinfra.com/v1/openai/audio/transcriptions'), 'https://api.deepinfra.com/v1/openai/audio/transcriptions');
+  assert.equal(customUrl('https://example.com/openai/deployments/whisper/audio/transcriptions?api-version=2024-06-01'), 'https://example.com/openai/deployments/whisper/audio/transcriptions?api-version=2024-06-01');
+  assert.equal(customUrl('https://api.groq.com/openai'), 'https://api.groq.com/openai/v1/audio/transcriptions');
+});
+
+test('words: a name in capitals and a unit after a number are not filler words', () => {
+  for (const [s, lang] of [['Send it to HM Revenue and Customs', 'en'], ['I go to UM in Michigan', 'en'], ['Die Tour hat 800 hm und 12 km', 'de'], ['A 100 Ah battery', 'en']]) assert.equal(removeSpeechFillerWords(s, lang), s);
+  assert.equal(removeSpeechFillerWords('Take 3, hm, or uh 4', 'en'), 'Take 3, or 4');
+});
+
+test('words: a filler joined to a word by a hyphen is part of it (Uh-huh, Mm-hmm, uh-oh)', () => {
+  for (const [s, lang] of [["Uh-huh, that's right.", 'en'], ['Mm-hmm, send it.', 'en'], ['Uh-oh, the build failed.', 'en'], ['Er sagte ähm-ja.', 'de']]) assert.equal(removeSpeechFillerWords(s, lang), s);
+  assert.equal(removeSpeechFillerWords('Well - um, ok', 'en'), 'Well - ok');
+});
+
+test('words: a filler at the end of a sentence leaves the sentence its mark', () => {
+  for (const [said, want] of [
+    ['I think we should go, um. Then we eat.', 'I think we should go. Then we eat.'],
+    ['Is it ready, um? Yes, uh!', 'Is it ready? Yes!'],
+    ['Um. So we go.', 'So we go.'], // a filler that is a sentence of its own goes with its mark
+  ]) assert.equal(removeSpeechFillerWords(said!, 'en'), want);
+});
+
 test('words: filler words out, the dictionary spells names', () => {
   assert.equal(removeSpeechFillerWords('Um, I think, uh, we should go.', 'en'), 'I think, we should go.');
-  assert.equal(removeSpeechFillerWords('Hm, ähm, ich wollte öhm kurz fragen, ähem.', 'de'), 'ich wollte kurz fragen,');
+  assert.equal(removeSpeechFillerWords('Hm, ähm, ich wollte öhm kurz fragen, ähem.', 'de'), 'ich wollte kurz fragen.');
   const fix = makeSpeechTextCorrector(['Dreamshift'], [{ term: 'Dreamshift', aliases: ['task desk'] }]);
   assert.equal(fix('Open task desk now'), 'Open Dreamshift now');
+});
+
+test('words: a dictionary term does not replace the same words with another number', () => {
+  const terms = ['iPhone 16', 'Q4 2026', 'ABC-1234', 'Microsoft Office'];
+  const fix = makeSpeechTextCorrector(terms, terms.map((term) => ({ term, aliases: [] })));
+  for (const s of ['My iPhone 15 is broken', 'Send the Q3 2026 report', 'Close ABC-1235', 'Microsoft Office 3 is out']) assert.equal(fix(s), s);
+  assert.equal(fix('My iPhon 16 and abc 1234'), 'My iPhone 16 and ABC-1234');
 });
 
 test('store: downloads with resume, checks the hash, refuses a wrong file', async () => {
@@ -375,3 +407,19 @@ test('learnSpeechWords: adds cleaned words, skips builtins, keeps hand-added cas
   assert.deepEqual(r2.added, []);
   assert.equal(speechPrefs(null).words[1]?.term, 'acmecorp');
 });
+
+test('a cloud error cut at 200 keeps a whole emoji', async () => {
+  const { cloudTranscribe } = await import('./cloud.ts')
+  const real = globalThis.fetch
+  process.env.TASKDESK_SECRET_OPENAI_API_KEY = 'test-key'
+  globalThis.fetch = (async () => new Response(`${'a'.repeat(199)}📅tail`, { status: 500 })) as typeof fetch
+  try {
+    await assert.rejects(cloudTranscribe({ provider: 'openai' }, null, Buffer.from('RIFF'), 'en', []), (e: Error) => {
+      assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(e.message), 'no half of a surrogate pair')
+      return true
+    })
+  } finally {
+    globalThis.fetch = real
+    delete process.env.TASKDESK_SECRET_OPENAI_API_KEY
+  }
+})

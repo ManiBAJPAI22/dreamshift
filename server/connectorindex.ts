@@ -12,6 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { iconPath } from './connectoricons.ts';
 import { githubList } from './connectorgithub.ts';
+import { popularityData } from './connectorpopularity.ts';
 import { ROOT } from './routes/router.ts';
 import { DATA_DIR } from './store.ts';
 
@@ -44,7 +45,6 @@ export type Manifest = {
   server?: { transport?: string; url?: string; package?: { type?: string; name?: string; version?: string }; command?: string; [k: string]: unknown };
   auth?: { kind?: string; keys?: { name: string; label?: string; help?: string; url?: string; shared?: boolean }[]; provider?: string; help?: string; url?: string };
   vars?: { name: string; label?: string; help?: string; required?: boolean; default?: string | null }[];
-  accounts?: boolean;
   thisMachine?: boolean;
   /** A thisMachine setup's computers (Node's process.platform names); without it, every one. */
   platforms?: string[];
@@ -221,8 +221,10 @@ export class ConnectorIndex {
       if (cursor) u.searchParams.set('cursor', cursor);
       const r = await doFetch(u, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!r.ok) throw new Error(`registry answered ${r.status}`);
-      const j = (await r.json()) as { servers?: unknown; metadata?: { nextCursor?: unknown } };
-      for (const item of Array.isArray(j?.servers) ? j.servers : []) {
+      const j = (await r.json()) as { servers?: unknown; metadata?: { nextCursor?: unknown } } | null;
+      // A malformed page is a failed fetch (keep the last index), never an empty one.
+      if (!j || !Array.isArray(j.servers)) throw new Error('the registry did not answer a list of servers');
+      for (const item of j.servers) {
         const server = item && typeof item === 'object' ? ((item as Record<string, unknown>).server as Record<string, unknown> | undefined) : undefined;
         const meta = ((item as Record<string, unknown>)?._meta as Record<string, unknown> | undefined)?.[META] as Record<string, unknown> | undefined;
         const name = typeof server?.name === 'string' ? server.name : null;
@@ -277,14 +279,18 @@ export function setConnectorIndex(i: ConnectorIndex | null) {
 }
 
 /** At service start: read the file, fetch when due, and look again every hour (a fetch only every 6 h); the same for
- *  GitHub's list (once a day). */
+ *  GitHub's list (once a day) and the domain ranks (once a week). The ranks too: without them the short lists of a
+ *  fresh install (the setup agent's connectors, the phones' Connect a service) went by GitHub stars alone. */
 export function startConnectorIndex(): void {
   const i = connectorIndex();
   const g = githubList();
+  const p = popularityData();
   i.ensure();
   g.ensure();
+  p.ensure();
   setInterval(() => {
     i.ensure();
     g.ensure();
+    p.ensure();
   }, 60 * 60_000).unref();
 }

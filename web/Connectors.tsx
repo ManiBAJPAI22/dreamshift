@@ -86,7 +86,7 @@ function ServerSignIn({ onTerminal }: { onTerminal: (terminalId: string, label: 
                 setOpening(true);
                 api
                   .openTerminal('~')
-                  .then((r) => onTerminal(r.terminalId, tr('taskdesk login <name>. Keep it open; ⇧M again to paste the address')))
+                  .then((r) => onTerminal(r.terminalId, tr('dreamshift login <name>. Keep it open; ⇧M again to paste the address')))
                   .catch((e) => setNote({ ok: false, text: (e as Error).message }))
                   .finally(() => setOpening(false));
               }}

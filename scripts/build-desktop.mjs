@@ -24,7 +24,8 @@
 // signed (signtool, timestamped); without them it is unsigned and SmartScreen warns on the first start.
 // The Dreamshift network's helper (electron/mesh.cjs, mesh/cmd/taskdesk-net) is built with Go next to the app's files;
 // --require-net fails without Go (the release and CI do), else a build without Go only has no invite links.
-// --linux (Linux): Taskdesk-<arch>.AppImage, taskdesk_<arch>.deb, taskdesk-<arch>.rpm (when rpmbuild is installed)
+// --linux (Linux): Taskdesk-<arch>.AppImage, taskdesk_<arch>.deb (the package dreamshift), taskdesk-transitional_<arch>.deb
+// (until 2027-03-31), taskdesk-<arch>.rpm (when rpmbuild is installed)
 // and SHA256SUMS-linux in <out>; --smoke then also starts the AppImage once.
 // --mac (macOS, scripts/desktop-mac.mjs): <out>/Taskdesk-darwin-<arch>/Taskdesk.app, ad hoc signed, for one
 // architecture: --mac-arch arm64 | x64 (default: this Mac's own) or universal (both in one app, twice the size: only
@@ -306,6 +307,7 @@ if (platform === 'win32') {
 const WIN_ICON = path.join(root, 'assets', 'Dreamshift.ico');
 
 // 2b. Windows: our icon and name in the executable (Explorer, the taskbar, Task Manager), instead of Electron's.
+let squirrelVendor = null;
 if (platform === 'win32') {
   const { rcedit } = await import('rcedit');
   await rcedit(path.join(out, exeName), {
@@ -346,6 +348,35 @@ if (platform === 'win32') {
       console.error(`The network helper does not run after its version info was set (exit ${r.status}): ${r.stderr || r.error}`);
       process.exit(1);
     }
+  }
+  // Squirrel's Update.exe too (vendor/Squirrel.exe, installed and self-updated as Update.exe): the sign-in entry starts
+  // it, and without version info Windows' Startup apps call Dreamshift "Update" with no publisher (#5737). Stamped in a
+  // copy of electron-winstaller's vendor/ (node_modules stays as it is) that the installer (5) builds with.
+  if (args.includes('--installer')) {
+    // electron-winstaller picks its 7-Zip for this machine in its install script, which `--ignore-scripts` skips.
+    const winstaller = path.dirname(require.resolve('electron-winstaller/package.json'));
+    if (!fs.existsSync(path.join(winstaller, 'vendor', '7z.exe'))) {
+      const r = spawnSync(process.execPath, [path.join(winstaller, 'script', 'select-7z-arch.js')], { cwd: winstaller, stdio: 'inherit' });
+      if (r.status !== 0) {
+        console.error('Could not set up 7-Zip for the installer.');
+        process.exit(1);
+      }
+    }
+    squirrelVendor = path.join(outRoot, 'squirrel-vendor');
+    fs.rmSync(squirrelVendor, { recursive: true, force: true });
+    fs.cpSync(path.join(winstaller, 'vendor'), squirrelVendor, { recursive: true });
+    await rcedit(path.join(squirrelVendor, 'Squirrel.exe'), {
+      'file-version': version,
+      'product-version': version,
+      'version-string': {
+        ProductName: 'Dreamshift',
+        FileDescription: 'Dreamshift',
+        CompanyName: 'Dreamshift',
+        LegalCopyright: `MIT License, Dreamshift contributors`,
+        OriginalFilename: 'Update.exe',
+        InternalFilename: 'Update',
+      },
+    });
   }
 }
 console.log(`Built ${path.relative(root, out)} ${version}, shown as ${shown.version}${build !== null ? ` (build ${build})` : ''} (Electron ${electronVersion})`);
@@ -388,21 +419,12 @@ if (args.includes('--installer')) {
     console.error('The installer is built on Windows.');
     process.exit(1);
   }
-  // electron-winstaller picks its 7-Zip for this machine in its install script, which `--ignore-scripts` skips.
-  const winstaller = path.dirname(require.resolve('electron-winstaller/package.json'));
-  if (!fs.existsSync(path.join(winstaller, 'vendor', '7z.exe'))) {
-    const r = spawnSync(process.execPath, [path.join(winstaller, 'script', 'select-7z-arch.js')], { cwd: winstaller, stdio: 'inherit' });
-    if (r.status !== 0) {
-      console.error('Could not set up 7-Zip for the installer.');
-      process.exit(1);
-    }
-  }
   const { createWindowsInstaller } = await import('electron-winstaller');
   const installer = path.join(outRoot, 'installer');
   fs.rmSync(installer, { recursive: true, force: true });
   await createWindowsInstaller({
     // Signing: Squirrel signs what it adds (Update.exe, the stubs, Setup.exe) through its signtool.exe, here the SDK's.
-    ...(signer ? { vendorDirectory: signer.squirrelVendor(path.join(winstaller, 'vendor')), signWithParams: signer.squirrelParams } : {}),
+    ...(signer ? { vendorDirectory: signer.squirrelVendor(squirrelVendor), signWithParams: signer.squirrelParams } : { vendorDirectory: squirrelVendor }),
     appDirectory: out,
     outputDirectory: installer,
     name: 'taskdesk',
@@ -452,6 +474,9 @@ if (args.includes('--linux')) {
   try {
     built.push(await L.appImage({ app: out, outRoot, icon }));
     built.push(L.deb({ app: out, outRoot, icon, version }));
+    // The transitional taskdesk .deb (apt upgrade from the old package name), until linux.OLD_NAMES_UNTIL.
+    const t = L.debTransitional({ outRoot, version });
+    if (t) built.push(t);
     const r = L.rpm({ app: out, outRoot, icon, version });
     if (r) built.push(r);
     else console.log('No rpmbuild here: no .rpm (apt install rpm).');

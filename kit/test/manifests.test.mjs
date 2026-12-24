@@ -249,6 +249,22 @@ test('fromRegistry: an npm package with a secret env and a positional argument',
   assert.deepEqual(m.publisher, { name: 'someone' }, 'no domain for io.github.*: the registry never verified one')
 })
 
+test('fromRegistry: an omitted optional header does not leak its unused variables', () => {
+  const remote = fromRegistry({
+    name: 'com.example/optional-header',
+    version: '1.0.0',
+    remotes: [
+      {
+        type: 'streamable-http',
+        url: 'https://example.com/mcp',
+        headers: [{ name: 'X-Custom', value: '{region}-{custom_id}', isRequired: false, variables: { region: { default: 'eu' } } }],
+      },
+    ],
+  })
+  assert.equal(remote.server.headers, undefined)
+  assert.equal(remote.vars, undefined)
+})
+
 test('fromRegistry: two registry servers that read the same secret env never share its key', () => {
   const entry = (name, title) => fromRegistry({ name, title, version: '1.0.0', packages: [{ registryType: 'npm', identifier: `@x/${title.toLowerCase()}`, version: '1.0.0', transport: { type: 'stdio' }, environmentVariables: [{ name: 'API_KEY', isSecret: true }] }] })
   const weather = connectorFrom(entry('io.github.a/weather', 'Weather'))
@@ -315,6 +331,14 @@ test('fromRegistry: a readable title and a category for entries that name neithe
   assert.equal(categoryOf('YouTube videos'), 'design')
   assert.equal(categoryOf('Your GitHub repos'), 'code')
   assert.equal(categoryOf('Supports many languages'), 'other', 'support alone is no help desk')
+  // Name and verified publisher domain win over incidental words in the description (#5745).
+  assert.equal(fromRegistry({ name: 'com.make/mcp-server', description: 'Build, run and debug Make automation scenarios.', version: '1.0.0', remotes: [{ type: 'streamable-http', url: 'https://mcp.make.com/mcp' }] }).category, 'auto')
+  assert.equal(fromRegistry({ name: 'io.github.michaelrice/zendesk-mcp', description: 'Zendesk MCP server for Claude Code and other MCP clients', version: '1.0.0', remotes: [{ type: 'streamable-http', url: 'https://zd.example.com/mcp' }] }).category, 'sales')
+  assert.equal(fromRegistry({ name: 'io.github.mindstone/mcp-server-zendesk', description: 'Zendesk MCP server for Model Context Protocol hosts', version: '1.0.0', remotes: [{ type: 'streamable-http', url: 'https://zd2.example.com/mcp' }] }).category, 'sales')
+  assert.equal(fromRegistry({ name: 'io.github.fruggr/zendesk-mcp-server', description: 'Draft, translate and update Help Center articles and manage tickets', version: '1.0.0', remotes: [{ type: 'streamable-http', url: 'https://zd3.example.com/mcp' }] }).category, 'sales')
+  assert.equal(fromRegistry({ name: 'com.mcparmory/pagerduty', description: 'Manage incidents, on-call schedules, escalation policies', version: '1.0.0', remotes: [{ type: 'streamable-http', url: 'https://pd.example.com/mcp' }] }).category, 'data')
+  assert.equal(categoryOf('Draft, translate and update Help Center articles'), 'sales')
+  assert.equal(categoryOf('Manage incidents and on-call schedules'), 'data')
 })
 
 test('sameServer: the same remote address or package, nothing else', () => {
@@ -323,4 +347,5 @@ test('sameServer: the same remote address or package, nothing else', () => {
   assert.ok(sameServer({ server: { package: { type: 'npm', name: 'x' } } }, { server: { package: { type: 'npm', name: 'x' } } }))
   assert.ok(!sameServer({ server: { package: { type: 'npm', name: 'x' } } }, { server: { package: { type: 'pypi', name: 'x' } } }))
   assert.ok(!sameServer(a, { server: { url: 'https://mcp.linear.app/other' } }))
+  assert.ok(sameServer({ server: { package: { type: 'pypi', name: 'Workspace_MCP' } } }, { server: { package: { type: 'pypi', name: 'workspace-mcp' } } }))
 })

@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import android.net.Uri
 import dev.taskdesk.mobile.api.AccountUsage
 import dev.taskdesk.mobile.api.Api
+import dev.taskdesk.mobile.api.ChatPage
 import dev.taskdesk.mobile.api.ApiException
+import dev.taskdesk.mobile.api.SendKeys
 import dev.taskdesk.mobile.api.loginsBroken
 import dev.taskdesk.mobile.api.people as listPeople
 import dev.taskdesk.mobile.api.BotStats
@@ -58,10 +60,16 @@ class Store(app: Application) : AndroidViewModel(app) {
     private val cache = ChatCache(app)
     private val prefs = app.getSharedPreferences("behavior", 0)
     val tasks = MutableStateFlow(if (Pairing.load(app) != null) cache.tasks() else emptyList())
-    /** The ETag of the list read this run (server/tasklist.ts): the 4-second poll sends it and mostly gets a 304. */
+    /** The ETag of the list the server last sent (server/tasklist.ts): the 4-second poll sends it and mostly gets a 304.
+     *  At a start the saved one (ChatCache.listEtag, `resumeList`), so the first load is a 304 or a delta, not the whole list. */
     private var listEtag: String? = null
     /** The list as the server last sent it (the one `listEtag` names): the next poll asks only for what changed since. */
     private var listed: List<TaskItem>? = null
+    /** When the list on screen was last current (ms, this phone's clock; null: no list yet): every read that worked, a
+     *  304 too; at a start the saved list's time. The list's status says the time of an old one (ListStatus `STALE`). */
+    val listAt = MutableStateFlow(if (Pairing.load(app) != null) cache.listAt() else null)
+    /** When a 304 last marked the saved list current (ChatCache.touchList, at most every 30 s, like the iPhone's ListCache.touch). */
+    private var touchedAt = 0L
     /** The archive comes in pages as the person scrolls (GET /api/tasks/archive); the list leaves it out. */
     val archiveMore = MutableStateFlow(true)
     private var archiveCursor: String? = null
@@ -73,6 +81,10 @@ class Store(app: Application) : AndroidViewModel(app) {
     val events = MutableStateFlow<List<ChatEvent>>(emptyList())
     /** The open chat has been read from the server at least once (#1417). */
     val chatLoaded = MutableStateFlow(false)
+    /** How many events of the open chat are before its loaded page (0: the whole chat is here; ChatPage). */
+    val chatOlder = MutableStateFlow(0)
+    /** The open chat loads whole (the person scrolled to the top of its page or searches it), until another opens. */
+    private var chatWhole: String? = null
     /** The open chat's first load failed with nothing cached: shown in place of placeholders with Try again (#1417). */
     val chatLoadError = MutableStateFlow<String?>(null)
     private var chatLoggedError: String? = null
@@ -83,7 +95,10 @@ class Store(app: Application) : AndroidViewModel(app) {
     val folders = MutableStateFlow<List<Folder>>(emptyList())
     val places = MutableStateFlow<List<Place>>(emptyList())
     /** The Dreamshift did not answer the last read: the app shows what it has and sends nothing (view only, like the iPhone). */
-    val offline = MutableStateFlow(false)
+    val offline = MutableStateFlow(false).also { f ->
+        // While the service restarts (it said so in its answers) the offline line says so calmly (RestartNotice).
+        viewModelScope.launch { f.collect { RestartNotice.outage(it) } }
+    }
     val tab = MutableStateFlow(Tab.TASKS)
     val me = MutableStateFlow<Me?>(null)
     /** `me` as last saved with the list (ChatCache): the list filters Mine with it until GET /api/me answers. */
@@ -164,9 +179,20 @@ class Store(app: Application) : AndroidViewModel(app) {
      *  starts again, the "switched" one for good, on every app (POST /api/mesh/switch-seen). */
     val meshNoticeClosed = MutableStateFlow(false)
 
+    /** A shared server's one-time notice closed (ServerInfo.sharedChatsNotice): for good, on every app. */
+    val sharedNoticeClosed = MutableStateFlow(false)
+
+    /** Closes the notice on top: the network notice, else a shared server's one-time notice (MainActivity shows the
+     *  first of them, as the web does). */
     fun closeMeshNotice() {
+        val p = pairing.value
+        if (meshNoticeClosed.value || ServerInfo.meshNotice(me.value?.meshSwitch) == null) {
+            sharedNoticeClosed.value = true
+            if (p != null) viewModelScope.launch { runCatching { Api(p).sharedChatsSeen() }; loadMe() }
+            return
+        }
         meshNoticeClosed.value = true
-        val p = pairing.value ?: return
+        if (p == null) return
         if (me.value?.meshSwitch?.state != "switched") return
         viewModelScope.launch { runCatching { Api(p).meshSwitchSeen() }; loadMe() }
     }
@@ -514,7 +540,8 @@ class Store(app: Application) : AndroidViewModel(app) {
             .post("{}".toRequestBody("application/json".toMediaType()))
             .build()
         val final = Api.http.newCall(req).execute().use { r -> Pairing.fromTokenReply(link.control, r.code, r.body?.string().orEmpty()) }
-        MeshNode.ensure(final.mesh!!, null)
+        // Not the current server yet: the join's node hands over to the phone listener's.
+        MeshNode.ensure(final.mesh!!, null, takeOver = true)
         final
     }
 
@@ -548,6 +575,7 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** The saved server `id` when the app can switch to it now, else null with a note. */
     private fun switchable(id: String): Pairing? {
         if (VoiceOutbox.onItsWay()) { toast.value = Toast(tr("A voice message is still going out. Switch when it is sent.")); return null }
+        if (TextOutbox.onItsWay()) { toast.value = Toast(tr("A message is still going out. Switch when it is sent.")); return null }
         val p = SavedServers.pairing(ctx, id)
         if (p == null) toast.value = Toast(tr("This phone cannot read the key of that server any more. Remove it and connect again."))
         return p
@@ -614,7 +642,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             ?: currentServer.value?.takeIf { pairing.value?.mesh == link }?.let { cur -> list.indexOfFirst { it.id == cur } }
             ?: -1
         val id = if (idx >= 0) list[idx].id else currentServer.value?.takeIf { pairing.value?.mesh == link } ?: return
-        val label = if (idx >= 0) Servers.labels(list.map { it.saved }).getOrNull(idx) ?: list[idx].name.ifEmpty { list[idx].host }
+        val label = if (idx >= 0) Servers.labels(list.map { it.saved }).getOrNull(idx) ?: list[idx].name.ifEmpty { list[idx].shownHost }
         else pairing.value?.host ?: tr("the server")
         val wasLast = list.size <= 1
         removeServer(id, tellServer = false)
@@ -627,15 +655,17 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     /** The last server goes: nothing of it stays on the phone. */
     private fun disconnectAll(p: Pairing?, tellServer: Boolean = true) {
-        if (tellServer && p != null && !p.isDemo) viewModelScope.launch { Push.unregister(ctx, p) }
+        val stopInTask = p?.mesh != null
+        if (p != null) viewModelScope.launch {
+            cleanupLastPairing(p, tellServer, { Push.unregister(ctx, it) }, { MeshNode.forget(it) })
+        }
         runCatching { androidx.core.app.NotificationManagerCompat.from(ctx).cancelAll() }
-        p?.mesh?.let { m -> viewModelScope.launch { MeshNode.forget(m) } }
         vault.forgetAll()
-        moveTo(null, null, keepOld = false)
+        moveTo(null, null, keepOld = false, stopMesh = !stopInTask)
         servers.value.forEach { SavedServers.remove(ctx, it.id) }
         ServerFiles.dropAll(ctx)
         cache.clear()
-        Drafts.clear(ctx); VoiceOutbox.clear()
+        Drafts.clear(ctx); VoiceOutbox.clear(); TextOutbox.clear()
         servers.value = SavedServers.list(ctx)
     }
 
@@ -643,7 +673,7 @@ class Store(app: Application) : AndroidViewModel(app) {
      * The app moves to another server (`id` saved already), the demo, or none (null). `keepOld`: the old server's state
      * on the phone is put aside for when it is current again (ServerFiles), else it goes.
      */
-    private fun moveTo(id: String?, next: Pairing?, keepOld: Boolean = true) {
+    private fun moveTo(id: String?, next: Pairing?, keepOld: Boolean = true, stopMesh: Boolean = true) {
         val oldId = currentServer.value
         val old = pairing.value
         if (oldId != id) {
@@ -653,9 +683,12 @@ class Store(app: Application) : AndroidViewModel(app) {
             if (keepOld && oldId != null && oldId != SavedServers.DEMO) ServerFiles.stash(ctx, oldId) else ServerFiles.clearLive(ctx)
             if (id != null && id != SavedServers.DEMO) ServerFiles.restore(ctx, id)
             VoiceOutbox.reload(ctx)
+            TextOutbox.reload(ctx)
+            chatReadAt.clear()
+            keptChats.clear()
             vault.switched()
             // The node of another network stops when the next one starts (MeshNode.ensure); without one it stops here.
-            if (old?.mesh != null && next?.mesh == null) viewModelScope.launch { MeshNode.stop() }
+            if (stopMesh && old?.mesh != null && next?.mesh == null) viewModelScope.launch { MeshNode.stop() }
         }
         SavedServers.setCurrent(ctx, id)
         servers.value = SavedServers.list(ctx)
@@ -669,6 +702,8 @@ class Store(app: Application) : AndroidViewModel(app) {
         hidden.value = emptySet()
         reportedTimeZone = null
         resetList()
+        listAt.value = if (next != null) cache.listAt() else null
+        if (next != null) resumeList(next)
         resetHeadsUp()
         loaded.value = false
         if (next != null) {
@@ -692,6 +727,8 @@ class Store(app: Application) : AndroidViewModel(app) {
         openTask.value = id
         chatLoadGen++
         chatLoaded.value = false
+        chatOlder.value = 0
+        chatWhole = null
         chatLoadError.value = null
         chatLoggedError = null
         // A task this phone is still starting is not on the server yet: its "seen" would be a 404 (#1106); it is
@@ -709,10 +746,26 @@ class Store(app: Application) : AndroidViewModel(app) {
     private var eventsSaveSeq = 0
     private var savedEvents: Pair<String, List<ChatEvent>>? = null
 
-    private suspend fun saveTasksOffMain(p: Pairing, list: List<TaskItem>) {
+    /** `etag`: the server's ETag of exactly `list` (it is the list the server sent), saved with it; null: the list
+     *  goes without one (archive pages in it, the demo). */
+    private suspend fun saveTasksOffMain(p: Pairing, list: List<TaskItem>, etag: String? = null) {
         val seq = ++tasksSaveSeq
         val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { cache.encodeTasks(list) }
-        if (seq == tasksSaveSeq && pairing.value == p) cache.saveTasksText(text)
+        if (seq == tasksSaveSeq && pairing.value == p) {
+            cache.saveTasksText(text, etag)
+            touchedAt = System.currentTimeMillis()
+        }
+    }
+
+    /** A start or a switch: the saved list with the ETag it was saved with is the list the server last sent, so the
+     *  first load asks only for what changed since (a 304 or a delta) instead of the whole list. The ETag names the
+     *  server's text of exactly that list, so an unchanged list is current however old the copy is. */
+    private fun resumeList(p: Pairing) {
+        if (p.isDemo) return
+        val have = tasks.value.takeIf { it.isNotEmpty() } ?: return
+        val tag = cache.listEtag() ?: return
+        listEtag = tag
+        listed = have
     }
 
     private suspend fun saveEventsOffMain(p: Pairing, id: String, ev: List<ChatEvent>) {
@@ -723,6 +776,14 @@ class Store(app: Application) : AndroidViewModel(app) {
         if (seq != eventsSaveSeq || pairing.value != p) return
         cache.saveEventsText(id, text)
         savedEvents = id to ev
+    }
+
+    /** The part of the open chat before its loaded page (ChatPage), once the person wants it: scrolled to the top, Find. */
+    fun loadWholeChat() {
+        val id = openTask.value ?: return
+        if (chatOlder.value == 0 || chatWhole == id) return
+        chatWhole = id
+        refresh()
     }
 
     /** Try again after a chat's first load failed (#1417): clears the error so placeholders show while it loads. */
@@ -743,6 +804,8 @@ class Store(app: Application) : AndroidViewModel(app) {
         // Back in front: every saved server that is reachable gets the push registration again (Push dedupes).
         Push.register(ctx)
         reportedTimeZone = null
+        // Back in front: the connection counts as come back, so kept messages may go out again (resendKept).
+        backAt = System.currentTimeMillis()
         // What the app knew before it went away is old: sends wait for the connection (Api.sendRaw) instead of being
         // refused as view only, until a list load that waited and failed says the server is really away.
         offline.value = false
@@ -752,6 +815,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             // more while the new path forms, so "offline" goes away within a second or two of the network.
             launch {
                 MeshNode.changed.collect {
+                    backAt = System.currentTimeMillis()
                     for (wait in longArrayOf(300, 1_000, 1_500, 2_000, 3_000)) {
                         delay(wait)
                         refreshNow()
@@ -810,6 +874,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             me.value = m
             dev.taskdesk.mobile.ui.PlaceHost.server = m.multiplayer
             cache.saveMe(m)
+            nameServer(p, m)
             savedMe.value = m
             readTeam(api)
             if (!isActive || pairing.value != p) return@launch
@@ -828,6 +893,8 @@ class Store(app: Application) : AndroidViewModel(app) {
         try {
             loadViewer(p, api)
             val (got, etag) = api.tasks(listEtag, since = listed)
+            // When Dreamshift answered (not when this read started: it waits up to its budget for the connection).
+            val answeredAt = System.currentTimeMillis()
             // Another server became current meanwhile: this answer is not for it.
             if (pairing.value != p) return
             reportTimeZone(p, api)
@@ -844,8 +911,14 @@ class Store(app: Application) : AndroidViewModel(app) {
                 val hu = Priority.headsUp(list, headsUpKeys, headsUp.value, openTask.value, headsUpLater, System.currentTimeMillis().toDouble())
                 headsUpKeys = hu.keys
                 headsUp.value = hu.show
-                saveTasksOffMain(p, list)
+                // The ETag goes with the saved list only when that list is exactly the server's (no archive pages in it).
+                saveTasksOffMain(p, list, etag.takeIf { !archiveStarted && !p.isDemo })
+            } else if (!p.isDemo && System.currentTimeMillis() - touchedAt > 30_000) {
+                // A 304: the saved list is still current. Marked at most every 30 s (each mark touches the file).
+                cache.touchList()
+                touchedAt = System.currentTimeMillis()
             }
+            listAt.value = System.currentTimeMillis()
             loaded.value = true
             val list = tasks.value
             // The open chat's news is seen: mark it read with every load, not only when it opened (#1106).
@@ -867,14 +940,20 @@ class Store(app: Application) : AndroidViewModel(app) {
                     includeTask(task)
                 }
                 // A task this phone just started may not be on the server yet: its 404 waits for the next poll (#1106).
-                val wantFolded = (TurnFold.Mode.of(me.value?.chatSteps) ?: TurnFold.Mode.FOLD) == TurnFold.Mode.FOLD
+                val wantFolded = wantFolded()
                 // The ETag only once the chat shows the server's events in this fold mode (a cached copy has none).
-                val etagKey = "$id|$wantFolded"
+                val whole = chatWhole == id
+                val etagKey = "$id|$wantFolded|$whole"
                 val sentEtag = chatEtag?.takeIf { it.first == etagKey && chatLoaded.value }?.second
                 val startedLocal = localGen
-                val got = try { api.events(id, wantFolded, sentEtag) } catch (e: ApiException) { if (NewTaskRules.notYet(e.code, id, startedAt, System.currentTimeMillis())) null else throw e }
+                val chatAt = System.currentTimeMillis()
+                val got = try { api.events(id, wantFolded, sentEtag, if (whole) null else ChatPage.SIZE) } catch (e: ApiException) { if (NewTaskRules.notYet(e.code, id, startedAt, System.currentTimeMillis())) null else throw e }
                 // 304: the chat did not change; nothing to decode or set (chatLoaded is already true with an ETag).
                 val ev = got?.first
+                if (got != null && pairing.value == p) {
+                    // Kept messages whose copy the chat shows leave the outbox, before they could go again (resendKept).
+                    (ev ?: events.value.takeIf { gen == chatLoadGen && openTask.value == id && chatLoaded.value })?.let { TextOutbox.settle(id, it); chatReadAt[id] = chatAt }
+                }
                 if (ev != null && pairing.value == p) {
                     VoiceOutbox.settle(id, ev)
                     if (gen == chatLoadGen && openTask.value == id) {
@@ -886,6 +965,7 @@ class Store(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         events.value = applyingStackLocal(id, ev)
+                        chatOlder.value = got?.third ?: 0
                         chatEtag = got?.second?.takeIf { startedLocal == localGen }?.let { etagKey to it }
                         chatLoaded.value = true
                         chatLoadError.value = null
@@ -897,8 +977,14 @@ class Store(app: Application) : AndroidViewModel(app) {
             // The reads worked: an error line an earlier read left goes (it stayed until the app restarted, #1106).
             error.value = NewTaskRules.afterGoodRead(error.value, readError)
             readError = null
-            if (offline.value) error.value = null
+            if (offline.value) {
+                error.value = null
+                // The server answers again: the connection came back with this read's answer (kept messages,
+                // resendKept). A send that failed while this read still waited failed while it was away (TextOutbox.triedSince).
+                backAt = answeredAt
+            }
             offline.value = false
+            resendKept(p, api, wantFolded())
             if (!browserChecked) runCatching { hasBrowser.value = api.hasBrowser() || me.value?.multiplayer == true; browserChecked = true }
             // The Issues tab: checked once, then read with every poll while it is open.
             if (!issuesChecked || tab.value == Tab.ISSUES) readIssues(api)
@@ -952,8 +1038,41 @@ class Store(app: Application) : AndroidViewModel(app) {
         if (!chatLoaded.value) chatLoadError.value = msg
     }
 
+    /** The chat's tool steps come folded (the person's setting, me.chatSteps). */
+    private fun wantFolded() = (TurnFold.Mode.of(me.value?.chatSteps) ?: TurnFold.Mode.FOLD) == TurnFold.Mode.FOLD
+
+    /** When the connection last came back (this phone's clock): the app came to the front, the phone's network changed,
+     *  or a read worked again after the server was away. Kept messages go out again once per such moment (resendKept). */
+    private var backAt = 0L
+    /** When each task's chat was last read from the server (the start of that read, this phone's clock). */
+    private val chatReadAt = HashMap<String, Long>()
+    /** The chats of tasks that are not open, as resendKept last read them. */
+    private val keptChats = HashMap<String, List<ChatEvent>>()
+
+    /** A refused resend of a kept message: its text goes back into that chat's reply box (ChatScreen takes it). */
+    data class PutBack(val taskId: String, val text: String)
+    val putBack = MutableStateFlow<PutBack?>(null)
+
+    /** No answer at all within the send's budget (Api.sendRaw's code 0): the connection, not a refusal of the server. */
+    private fun noAnswer(e: Exception) = e is ApiException && e.code == 0 && !e.removed
+
+    /** A new outbox item for a text reply to the open chat `taskId` (TextOutbox). */
+    private fun keptReply(taskId: String, text: String, askId: String?, serverId: String?, failed: String? = null): TextOutbox.Item {
+        val now = System.currentTimeMillis()
+        // The chat as the phone has it now: the server's copy of this message will be newer than its newest event.
+        val after = events.value.takeIf { openTask.value == taskId }?.maxOfOrNull { it.at } ?: -1.0
+        val v = viewer
+        return TextOutbox.Item(
+            id = java.util.UUID.randomUUID().toString(), taskId = taskId, text = text, askId = askId, key = SendKeys.fresh(),
+            at = now, after = after, person = v.person.takeIf { v.multiplayer }, server = serverId,
+            state = if (failed != null) OutboxRules.State.FAILED.id else OutboxRules.State.SENDING.id, error = failed, failedAt = if (failed != null) now else 0,
+        )
+    }
+
     /** A reply from the box. It answers the open question card (`askId`), as on the web. `files`: attachments, saved
-     *  first and named in the message. `voice`: a recording (WAV), sent as a voice message. `failed` returns the draft and files. */
+     *  first and named in the message. `voice`: a recording (WAV), sent as a voice message. `failed` returns the draft
+     *  and files: when Dreamshift refused it, or an upload did not go through. A text that got no answer at all stays in
+     *  the chat as "Not sent" instead (TextOutbox) and goes out again by itself once the connection is back. */
     fun reply(text: String, askId: String? = null, files: List<Uri> = emptyList(), voice: ByteArray? = null, failed: (String, List<Uri>) -> Unit = { _, _ -> }) {
         val p = pairing.value ?: return
         val id = openTask.value ?: return
@@ -961,9 +1080,15 @@ class Store(app: Application) : AndroidViewModel(app) {
         if (text.isBlank() && files.isEmpty() && voice == null) return
         // A voice message goes through the outbox: kept until Dreamshift has it, also while offline or across a restart.
         if (voice != null && files.isEmpty()) { VoiceOutbox.send(ctx, id, voice, text, askId); return }
-        if (offline.value) { failed(text, files); return }
+        if (offline.value) {
+            // Nothing can go out now: a text waits in the outbox for the connection, files go back with the draft.
+            if (files.isEmpty() && voice == null && !p.isDemo) TextOutbox.add(keptReply(id, text.trim(), askId, serverId, failed = tr("Not connected.")))
+            else failed(text, files)
+            return
+        }
         sending.value = true
         viewModelScope.launch {
+            var kept: TextOutbox.Item? = null
             try {
                 // In the task's send order (like WhatsApp): a text sent while a voice message or files still upload
                 // reaches Dreamshift after them (web/optimistic.ts afterPrevious, iPhone SendOrder).
@@ -971,12 +1096,22 @@ class Store(app: Application) : AndroidViewModel(app) {
                     val api = Api(p)
                     val paths = files.map { upload(api, it) }
                     val v = voice?.let { api.voice(it).id }
-                    api.reply(id, Attachments.compose(text, paths), askId = askId, voice = v)
+                    val message = Attachments.compose(text, paths)
+                    // Kept from here on (the uploads went through, their paths are in the text): with no answer it stays.
+                    if (v == null && !p.isDemo) kept = keptReply(id, message, askId, serverId).also { TextOutbox.add(it) }
+                    api.reply(id, message, askId = askId, voice = v, key = kept?.key)
                 }
                 refreshNow()
+                kept?.let { TextOutbox.remove(it.id) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 if (e !is ApiException) ErrorLog.add("Reply failed", e)
+                val k = kept
+                if (k != null && noAnswer(e)) {
+                    TextOutbox.change(k.id) { it.copy(state = OutboxRules.State.FAILED.id, error = e.message, failedAt = System.currentTimeMillis()) }
+                    return@launch
+                }
+                k?.let { TextOutbox.remove(it.id) }
                 if (currentServer.value == serverId) {
                     error.value = e.message
                     failed(text, files)
@@ -989,6 +1124,89 @@ class Store(app: Application) : AndroidViewModel(app) {
                 sending.value = false
             }
         }
+    }
+
+    /** Retry on a "Not sent" message (TextOutbox): it goes again now, with its own key. */
+    fun retryKept(id: String) {
+        val p = pairing.value ?: return
+        val item = TextOutbox.get(id)?.takeIf { it.failed && it.server == currentServer.value } ?: return
+        sendKept(p, item, auto = false)
+    }
+
+    /** Edit on a "Not sent" message: it leaves the outbox; the chat puts its text back into the reply box. */
+    fun editKept(id: String): String? = TextOutbox.get(id)?.takeIf { it.failed }?.also { TextOutbox.remove(id) }?.text
+
+    /** One try of a kept message: the same request with its own key, in the task's send order. A try without an answer
+     *  is "Not sent" again and waits for the next time the connection comes back; a refusal puts the text back into the
+     *  reply box with the server's words, as for a new reply. */
+    private fun sendKept(p: Pairing, item: TextOutbox.Item, auto: Boolean) {
+        val now = System.currentTimeMillis()
+        TextOutbox.change(item.id) { it.copy(state = OutboxRules.State.SENDING.id, error = null, triedAt = if (auto) now else it.triedAt) }
+        viewModelScope.launch {
+            try {
+                inOrder(item.taskId) { Api(p).reply(item.taskId, item.text, mode = item.mode, askId = item.askId, note = item.note, key = item.key) }
+                refreshNow()
+                TextOutbox.remove(item.id)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e !is ApiException) ErrorLog.add("Kept reply failed", e)
+                if (noAnswer(e)) {
+                    TextOutbox.change(item.id) { it.copy(state = OutboxRules.State.FAILED.id, error = e.message, failedAt = System.currentTimeMillis()) }
+                    return@launch
+                }
+                // Refused by Dreamshift (the task is gone, the card closed): the text goes back into the reply box.
+                if (TextOutbox.get(item.id) == null) return@launch
+                TextOutbox.remove(item.id)
+                if (currentServer.value != item.server) return@launch
+                error.value = e.message
+                if (openTask.value == item.taskId) putBack.value = PutBack(item.taskId, item.text) else Drafts.restore(ctx, item.taskId, item.text)
+            }
+        }
+    }
+
+    /**
+     * The outbox after a read that worked (OutboxRules.resendNow): kept messages of this server that did not get through
+     * go out again by themselves, at most once each time the connection comes back. Their task's chat is read first when
+     * it is not the open one, so a copy that did arrive settles a message before it could go twice. Voice messages that
+     * failed without an answer go the same way (VoiceOutbox, settled by their voice id).
+     */
+    private suspend fun resendKept(p: Pairing, api: Api, folded: Boolean) {
+        if (p.isDemo) return
+        val server = currentServer.value
+        fun conn(taskId: String, triedAt: Long, failedAt: Long, read: Boolean = (chatReadAt[taskId] ?: -1L) >= backAt) =
+            OutboxRules.Ctx(System.currentTimeMillis(), !offline.value, read, TextOutbox.triedSince(triedAt, failedAt, backAt))
+        fun texts() = TextOutbox.items.value.filter { it.server == server }
+        fun voices() = VoiceOutbox.items.value.filter { it.server == server && it.newTask == null && it.failed != null && it.network }
+        // The chats to read first: a message there would go now if its chat had been read since.
+        val unread = (texts().filter { OutboxRules.resendNow(it.at, OutboxRules.State.of(it.state), conn(it.taskId, it.triedAt, it.failedAt, read = true)) }.map { it.taskId } +
+            voices().filter { OutboxRules.resendNow(it.at, OutboxRules.State.FAILED, conn(it.taskId, it.triedAt, it.failedAt, read = true)) }.map { it.taskId })
+            .distinct().filter { (chatReadAt[it] ?: -1L) < backAt }
+        for (taskId in unread) {
+            val at = System.currentTimeMillis()
+            val ev = try { api.events(taskId, folded, etag = null).first } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // The task is gone: no copy can come, so its messages go once and come back refused (TextOutbox.chatGone).
+                // A voice message of a new task still on its way is not gone (its task is not there yet).
+                if (TextOutbox.chatGone(e) && VoiceOutbox.items.value.none { it.taskId == taskId && it.newTask != null }) {
+                    if (pairing.value != p) return
+                    chatReadAt[taskId] = at
+                    keptChats[taskId] = emptyList()
+                }
+                continue
+            } ?: continue
+            if (pairing.value != p) return
+            TextOutbox.settle(taskId, ev)
+            VoiceOutbox.settle(taskId, ev)
+            chatReadAt[taskId] = at
+            keptChats[taskId] = ev
+        }
+        if (pairing.value != p) return
+        // The copies in the chat as it was read settle a message here too, right before it would go (OutboxRules.stillKept).
+        texts().map { it.taskId }.distinct().forEach { t ->
+            (if (t == openTask.value && chatLoaded.value) events.value else keptChats[t])?.let { TextOutbox.settle(t, it) }
+        }
+        for (item in texts()) if (OutboxRules.resendNow(item.at, OutboxRules.State.of(item.state), conn(item.taskId, item.triedAt, item.failedAt))) sendKept(p, item, auto = true)
+        for (item in voices()) if (OutboxRules.resendNow(item.at, OutboxRules.State.FAILED, conn(item.taskId, item.triedAt, item.failedAt))) VoiceOutbox.retry(ctx, item.id, auto = true)
     }
 
     /** One task's sends, one after the other (a fair Mutex: in the order they were sent), voice messages too (VoiceOutbox). */
@@ -1058,7 +1276,8 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** The latest unanswered, unclosed question card of a priority task, for Quick answer on the heads-up banner. */
     suspend fun openAskOf(taskId: String): Pair<String, String?>? {
         val p = pairing.value ?: return null
-        val evs = runCatching { Api(p).events(taskId) }.getOrNull() ?: return null
+        // The chat's end is enough (the server brings the newest question along); a Bot's whole chat was 100 MB.
+        val evs = runCatching { Api(p).events(taskId, limit = ChatPage.TAIL) }.getOrNull() ?: return null
         for (i in evs.lastIndex downTo 0) {
             val e = evs[i]
             if (e.kind == "ask" && e.answered != true && e.closed == null) return e.id to e.question
@@ -1121,7 +1340,14 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun loadMe() {
         val p = pairing.value ?: return
-        viewModelScope.launch { runCatching { me.value = Api(p).me().also { dev.taskdesk.mobile.ui.PlaceHost.server = it.multiplayer } } }
+        viewModelScope.launch { runCatching { me.value = Api(p).me().also { dev.taskdesk.mobile.ui.PlaceHost.server = it.multiplayer; nameServer(p, it) } } }
+    }
+
+    /** The server's own name (GET /api/me `hub`) becomes its saved name, so the switcher shows it instead of the host. */
+    private fun nameServer(p: Pairing, m: dev.taskdesk.mobile.api.Me) {
+        val hub = m.hub ?: return
+        if (p.isDemo) return
+        if (SavedServers.rename(ctx, Servers.idOf(p), hub)) servers.value = SavedServers.list(ctx)
     }
 
     /** True while Refresh asks the server for new numbers (the button shows it). */
@@ -1228,7 +1454,15 @@ class Store(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Let an agent do it" for a to-do of the To-dos tab (an issue): the to-do stays the person's, a new task does it. */
-    fun issueToAgent(i: Issue, note: String? = null) = handTodo(i.id, mapOf("id" to i.id), note)
+    fun issueToAgent(i: Issue, note: String? = null) {
+        // Waits for: while it waits, an agent starts it by itself once every blocker is done (the server's
+        // `checkWaiting`); a second tap takes that back. No chat opens now.
+        val all = issues.value?.issues
+        if (all != null && IssueRules.blockState(i, IssueRules.byId(all)) == IssueRules.BlockState.WAITING) {
+            return editIssue(i, mapOf("agentWhenReady" to (i.agentWhenReady != true)))
+        }
+        handTodo(i.id, mapOf("id" to i.id), note)
+    }
 
     private fun handTodo(key: String, todo: Map<String, Any?>, note: String?) {
         val p = pairing.value ?: return
@@ -1300,6 +1534,9 @@ class Store(app: Application) : AndroidViewModel(app) {
             if ("due" in fields) n = n.copy(due = fields["due"] as String?)
             @Suppress("UNCHECKED_CAST")
             if ("remind" in fields) n = n.copy(remind = fields["remind"] as? List<Int>)
+            @Suppress("UNCHECKED_CAST")
+            if ("blockedBy" in fields) n = n.copy(blockedBy = (fields["blockedBy"] as? List<String>)?.ifEmpty { null })
+            if ("agentWhenReady" in fields) n = n.copy(agentWhenReady = (fields["agentWhenReady"] == true).takeIf { it })
             n
         }
         viewModelScope.launch {
@@ -1954,8 +2191,9 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun archive(id: String) {
         tasks.value.find { it.id == id && it.sideOf != null }?.let { return archiveSide(it) }
-        val wf = tasks.value.firstOrNull { it.id == id }?.hasWorkflow == true
-        action(id, "archive") { decided(id, if (wf) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") }, leave = true) }
+        val t = tasks.value.firstOrNull { it.id == id }
+        val note = if (t?.isStandingBot == true) tr("Back in Bots") else if (t?.hasWorkflow == true) tr("Back in Scheduled") else tr("Archived")
+        action(id, "archive") { decided(id, note, undo = { action(id, "unarchive") }, leave = true) }
     }
 
     fun unarchive(id: String) = action(id, "unarchive") { toast.value = Toast(tr("Back in Active")) }
@@ -2198,12 +2436,16 @@ class Store(app: Application) : AndroidViewModel(app) {
     val hidden = MutableStateFlow<Set<String>>(emptySet())
     /** Pull to refresh is reading. */
     val refreshing = MutableStateFlow(false)
-    /** From the app coming to the front until the first read of the list is through: the list's "Updating…" line. */
+    /** From the app coming to the front until the first read of the list is through: the list's status (ListStatus: a
+     *  sync mark in the top bar once it takes a while, the list's time for an old list). */
     val updating = MutableStateFlow(false)
 
     init {
+        // The saved list resumes with its ETag (resumeList): the first load after the start is a 304 or a delta.
+        pairing.value?.let { resumeList(it) }
         VoiceOutbox.init(app)
         VoiceOutbox.onSent = { refresh() }
+        TextOutbox.init(app)
         viewModelScope.launch { MeshNode.deviceRemoved.collect { handleDeviceRemoved(it) } }
     }
 
@@ -2227,7 +2469,7 @@ class Store(app: Application) : AndroidViewModel(app) {
             hidden.value = hidden.value - id
             if (!ok) return@launch
             when (name) {
-                "archive" -> toast.value = Toast(if (t.hasWorkflow) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") })
+                "archive" -> toast.value = Toast(if (t.isStandingBot) tr("Back in Bots") else if (t.hasWorkflow) tr("Back in Scheduled") else tr("Archived"), undo = { action(id, "unarchive") })
                 "remind" -> toast.value = Toast(tr("Reminder set · back {when}", "when" to RemindTimes.text(until)), undo = { action(id, "unremind") })
             }
         }
@@ -2329,6 +2571,20 @@ class Store(app: Application) : AndroidViewModel(app) {
         fun localDay(): String {
             val c = Calendar.getInstance()
             return String.format(Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+        }
+
+        /** Unregisters push before tearing down the mesh node so the unregister request can still traverse the mesh. */
+        internal suspend fun cleanupLastPairing(
+            p: Pairing,
+            tellServer: Boolean,
+            unregister: suspend (Pairing) -> Unit,
+            forgetMesh: suspend (MeshLink) -> Unit,
+        ) {
+            try {
+                if (tellServer && !p.isDemo) unregister(p)
+            } finally {
+                p.mesh?.let { forgetMesh(it) }
+            }
         }
     }
 }

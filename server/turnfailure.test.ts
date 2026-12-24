@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppServerMapper } from './codexturn.ts';
 import {
+  ENGINE_MISSING,
   acpFailure,
   claudeAssistantFailure,
   claudeResultFailure,
@@ -60,6 +61,10 @@ test('failureFromText: the known words only, everything else unknown', () => {
   assert.equal(kind('Claude Code is not installed here, so the agent cannot start. Install it (curl -fsSL https://claude.ai/install.sh | bash), then press Resume.'), 'setup');
   assert.equal(kind('Unable to locate Codex CLI binaries for aarch64-unknown-linux-musl.'), 'setup');
   assert.equal(kind('Claude Code returned an error result: No conversation found with session ID: a0cfcb56-d0cb-42aa-a1c4-5fa8d64b2816'), 'session');
+  assert.equal(kind('session 01a29133-c344-7ac1-b3e9-6c3ad8ef563d is archived. Run `codex unarchive 01a29133-c344-7ac1-b3e9-6c3ad8ef563d` to unarchive it first.'), 'session');
+  assert.equal(kind('no rollout found for thread id 019b0000-0000-7000-8000-00000000abcd'), 'session');
+  assert.equal(kind('Invalid request: unknown variant `no-such-mode`, expected one of `read-only`, `workspace-write`, `danger-full-access`'), 'unknown', 'a bad request is no lost thread');
+  assert.equal(kind('invalid session id: invalid character: expected an optional prefix of `urn:uuid:` followed by [0-9a-fA-F-], found `n` at 1'), 'unknown');
   assert.equal(kind('Google Antigravity stopped answering: nothing came from it for 30 minutes, so Dreamshift ended the turn'), 'transient');
   assert.equal(kind('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'), 'transient');
   assert.equal(kind('UNAVAILABLE (code 503): The service is currently unavailable.'), 'transient');
@@ -70,6 +75,7 @@ test('failureFromText: the known words only, everything else unknown', () => {
   assert.equal(kind('Your workspace is out of credits. Ask your workspace owner to refill in order to continue.'), 'quota');
   assert.equal(kind("You've hit your session limit · resets 3pm"), 'quota');
   assert.equal(kind('402 Insufficient credits. Add more using https://openrouter.ai/settings/credits'), 'quota');
+  assert.equal(kind('You exceeded your current quota, please check your plan and billing details.'), 'quota', 'OpenAI without credits');
   assert.equal(kind('Claude Code process exited with code 1'), 'unknown', 'a bare crash names no cause');
   assert.equal(kind('INVALID_ARGUMENT (code 400): missing field.'), 'unknown');
   assert.equal(kind('Invalid input for the selected model.'), 'unknown');
@@ -164,6 +170,11 @@ test('structured signals that replaced word patterns give the same kind', () => 
     assert.equal(acpFailure({ message: words }).kind, 'auth', words);
     assert.equal(acpFailure({ message: words, code: -32603 }).kind, 'auth', `${words} (-32603)`);
   }
+  // goose before `goose configure`: no provider yet, a setup it needs like a sign-in (#5786).
+  const goose = 'Internal error: Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER';
+  assert.equal(acpFailure({ message: goose, code: -32603 }).kind, 'auth');
+  assert.equal(acpFailure({ message: 'Internal error: Configuration value not found: GOOSE_MODEL', code: -32603 }).kind, 'auth');
+  assert.equal(acpFailure({ message: 'Internal error: Configuration value not found: GOOSE_TEMPERATURE', code: -32603 }).kind, 'unknown');
 });
 
 test('own loop: the HTTP status, a 429 a pause unless its body says the credits or the budget are gone', () => {
@@ -174,6 +185,10 @@ test('own loop: the HTTP status, a 429 a pause unless its body says the credits 
   assert.equal(kind(429, '{"error":{"message":"Rate limit exceeded: too many requests per minute"}}'), 'transient');
   assert.equal(kind(429, '{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day"}}'), 'quota');
   assert.equal(kind(429, 'Your monthly budget is used up'), 'quota');
+  // OpenAI's answer to a key without credits: also a 429, and waiting does not help.
+  assert.equal(kind(429, '{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}'), 'quota');
+  assert.equal(kind(429, '{"error":{"code":"insufficient_quota"}}'), 'quota');
+  assert.equal(kind(429, '{"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}}'), 'transient');
   for (const s of [408, 500, 502, 503, 504]) assert.equal(kind(s), 'transient', String(s));
   for (const s of [400, 404, 413]) assert.equal(kind(s), 'request', String(s));
   assert.equal(httpFailure(429, 'slow down', 20_000).retryAfterMs, 20_000);
@@ -182,4 +197,17 @@ test('own loop: the HTTP status, a 429 a pause unless its body says the credits 
   assert.equal(retryAfterMs(new Date(Date.UTC(2030, 0, 1, 0, 1)).toUTCString(), Date.UTC(2030, 0, 1)), 60_000);
   assert.equal(retryAfterMs(null), undefined);
   assert.equal(retryAfterMs('soon'), undefined);
+});
+
+test('an engine that is missing or too old, and a setup start without a model, read in German, Spanish and French (#5763)', async () => {
+  const { serverText, setLang } = await import('../web/i18n.ts');
+  const texts = [...ENGINE_MISSING.map(([, t]) => t), 'Connect a model first: then your agent finishes the setup with you.'];
+  for (const lang of ['de', 'es', 'fr'] as const) {
+    setLang(lang);
+    try {
+      for (const t of texts) assert.notEqual(serverText(t), t, `${lang}: ${t}`);
+    } finally {
+      setLang('en');
+    }
+  }
 });

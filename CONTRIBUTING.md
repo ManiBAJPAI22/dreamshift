@@ -24,21 +24,22 @@ Dreamshift can also send a report privately to the team (Send privately); use th
 
 ## First run (Linux or macOS, about 5 minutes)
 
-You need Node 22.18 or newer and pnpm. With nvm, run `nvm install` before `nvm use`: `.nvmrc` selects major version 22, and `nvm use` on its own can pick an older installed 22.x that is below 22.18. Check `node -v` reports 22.18 or higher. On Windows use WSL: [docs/windows-wsl.md](docs/windows-wsl.md) walks you through it.
+You need Node 22.18 or newer and pnpm. With nvm, run `nvm install` inside the clone, before `corepack enable pnpm` (as below): it reads `.nvmrc`, which selects major version 22 and comes with the clone, and corepack adds pnpm only to the Node version in use. `nvm use` on its own can pick an older installed 22.x that is below 22.18. Check `node -v` reports 22.18 or higher. On Windows use WSL: [docs/windows-wsl.md](docs/windows-wsl.md) walks you through it.
 
 ```bash
 git clone https://github.com/dreamshiftdev/dreamshift && cd dreamshift
+nvm install                     # only with nvm: the Node version in .nvmrc
 corepack enable pnpm            # pnpm in the version package.json names
 pnpm install
 pnpm build                      # the web UI into dist/
-env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_DATA=/tmp/td-dev TASKDESK_PORT=5271 TASKDESK_MOBILE=0 node server/index.ts
+env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_REPORT_URL=off TASKDESK_DATA=/tmp/td-dev TASKDESK_PORT=5271 TASKDESK_MOBILE=0 node server/index.ts
 ```
 
 If `corepack` is missing (Node 25 and newer no longer ship it) or fails with `Cannot find matching keyid` (a `corepack` older than 0.31.0 ahead on `PATH`), run `npm install -g corepack@latest` and then `corepack enable pnpm` (or install pnpm directly with `npm install -g pnpm`).
 
 On Linux, `pnpm install` builds `node-pty` from source (it ships no Linux build), so it needs Python 3, make and a C++ compiler: `sudo apt install build-essential python3` on Debian and Ubuntu, `sudo dnf install make gcc-c++ python3` on Fedora. It also needs `node-gyp`, which corepack's pnpm brings; with another pnpm, `npm i -g node-gyp` first (otherwise the build stops with `node-gyp: command not found`).
 
-Open http://127.0.0.1:5271. The UI, settings and most pages work at once; agents need a model account (a Claude Code login, or another provider in Settings). `/tmp/td-dev` holds all data of this instance: delete it to start fresh. `pnpm typecheck` and `pnpm test` (about a minute) need no Mac and no model login. Some tests call `jq`, `openssl`, `sqlite3`, `cmp` and `ps`, which a minimal install or a container may lack: `sudo apt install jq openssl sqlite3 diffutils procps` or `sudo dnf install jq openssl sqlite diffutils procps-ng`. Run the tests as a normal user, not root: a few check file ownership and fail as root.
+Open http://127.0.0.1:5271. The UI, settings and most pages work at once; agents need a model account (a Claude Code login, or another provider in Settings). `/tmp/td-dev` holds all data of this instance: delete it to start fresh. `TASKDESK_REPORT_URL=off` keeps its bug reports on this computer, so a dev instance never sends one to the Dreamshift team (without a GitHub login, the nightly check-up sends failure reports there by itself: [docs/care.md](docs/care.md#4-report-upstream)). `pnpm typecheck` and `pnpm test` (about a minute) need no Mac and no model login. Some tests call `jq`, `openssl`, `sqlite3`, `cmp`, `ps` and `unzip`, which a minimal install or a container may lack: `sudo apt install jq openssl sqlite3 diffutils procps unzip` or `sudo dnf install jq openssl sqlite diffutils procps-ng unzip`. Run the tests as a normal user, not root: a few check file ownership and fail as root.
 
 Looking for something to start with? Issues labelled [good first issue](https://github.com/dreamshiftdev/dreamshift/labels/good%20first%20issue) are small and name the files to look at. Comment on one so nobody else picks it, and ask in the issue when you are stuck.
 
@@ -55,12 +56,19 @@ You need Node 22.18 or newer and pnpm (`pnpm install`, then `pnpm typecheck` and
 Try things without touching your real chats on a second instance:
 
 ```bash
-env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_DATA=/tmp/td-test TASKDESK_PORT=5271 node server/index.ts   # then open http://127.0.0.1:5271
+env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET TASKDESK_REPORT_URL=off TASKDESK_DATA=/tmp/td-test TASKDESK_PORT=5271 node server/index.ts   # then open http://127.0.0.1:5271
 ```
 
 `env -u TASKDESK_SOCKET -u TASKDESK_ADMIN_SOCKET` keeps a second instance off the running service's unix sockets (on a server they are in the service's environment). A test instance must never use them; give it socket paths of its own under a fresh tmp dir when you test the sockets. A test instance still runs as you and sees your own Claude Code setup (`~/.claude`, your memory); it never changes your `~/.claude/settings.json`, but only a separate `HOME` (`HOME=/tmp/td-home`) isolates it fully.
 
 [CLAUDE.md](CLAUDE.md) explains how the code base runs and its rules; [.claude/rules/](.claude/rules/) has one note per feature (Claude Code loads a note when an agent touches its files). Both are written for coding agents, but they are the best map for people too.
+
+## What we merge from outside
+
+- **Bug fixes:** welcome without asking first. A fix needs one short test that fails on `master` and passes with the fix, and it should be a problem a person really runs into (not only after editing a file by hand).
+- **Everything else** (features, new settings, UI changes, refactors, hardening against rare edge cases): open an issue first and wait for a "yes" from a maintainer before you build it. Pull requests of this kind without that yes are closed.
+- **At most 2 open pull requests per person.** When two of yours are open, wait until one is merged or closed before you open the next one. Pull requests above that limit are marked and wait.
+- **Say if you used AI.** Using AI tools is fine, we build Dreamshift with them too. Fill in the "AI use" part of the pull request template, and only open a pull request once you have read every changed line yourself and tried it. A pull request that hides heavy AI use, or that its author cannot explain when asked, is closed.
 
 ## Pull requests
 

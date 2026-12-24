@@ -108,7 +108,7 @@ export function OpenCards(p: DockProps) {
   const body = split ? <DockSplit key={split.id} p={p} ask={split} /> : dock.proposal ? <DockProposal key={dock.proposal.id} p={p} ask={dock.proposal} /> : dock.done ? <DockDone key={dock.done.id} p={p} done={dock.done} /> : null;
   if (!body) return null;
   return (
-    <section className="dock" aria-label={dock.done ? tr("Done") : tr("Dreamshift suggests")}>
+    <section className="dock" aria-label={dock.done ? tr("Done") : dock.proposal?.proposal?.kind === "teammate" ? tr("Message from {name}", { name: personName(dock.proposal.proposal.from) }) : tr("Dreamshift suggests")}>
       {body}
     </section>
   );
@@ -840,7 +840,7 @@ function RemindChips({ task, items, onRemind }: { task: Task; items: { at: strin
   );
 }
 
-const PROPOSAL_ICON: Partial<Record<NonNullable<AskEv["proposal"]>["kind"], typeof I.merge>> = { merge: I.merge, split: I.split, move: I.server, mac: I.server, bug: I.bug, takeover: I.user, "risky-login": I.warn, "hard-site": I.warn, "site-blocked": I.warn, "security-mode": I.shield };
+const PROPOSAL_ICON: Partial<Record<NonNullable<AskEv["proposal"]>["kind"], typeof I.merge>> = { merge: I.merge, split: I.split, move: I.server, mac: I.server, bug: I.bug, takeover: I.user, teammate: I.user, "risky-login": I.warn, "hard-site": I.warn, "site-blocked": I.warn, "security-mode": I.shield };
 
 /** "Dreamshift suggests", in the decision look: the tag (suggests, warns, a handover), the question and its first
  *  line of context, then every choice as a row with its key 1–9 (proposalButtons in dock.ts), the main one first. */
@@ -879,9 +879,10 @@ function DockProposal({ p, ask }: { p: DockProps; ask: AskEv }) {
   const warns = ask.proposal?.kind === "risky-login" || ask.proposal?.kind === "hard-site" || ask.proposal?.kind === "site-blocked";
   // A bug offer, a handover and a warning say what it means in their first line of context; Server Security's three
   // choices (server/securityguard.ts proposeGuardMode) say what each one does, in full.
-  const full = ask.proposal?.kind === "security-mode";
+  // A teammate's held message shows all of what they sent.
+  const full = ask.proposal?.kind === "security-mode" || ask.proposal?.kind === "teammate";
   const why = (ask.proposal?.kind === "bug" || ask.proposal?.kind === "takeover" || warns) && ask.context ? ask.context.split("\n\n")[0] : "";
-  const tag = ask.proposal?.kind === "takeover" ? tr("Handover from {name}", { name: personName(ask.proposal.from) }) : warns ? tr("Dreamshift warns") : tr("Dreamshift suggests");
+  const tag = ask.proposal?.kind === "takeover" ? tr("Handover from {name}", { name: personName(ask.proposal.from) }) : ask.proposal?.kind === "teammate" ? tr("Message from {name}", { name: personName(ask.proposal.from) }) : warns ? tr("Dreamshift warns") : tr("Dreamshift suggests");
   return (
     <div className={`dock-card decision proposal${warns ? " warns" : ""}`} data-card={ask.id}>
       <div className="dock-body">
@@ -939,7 +940,9 @@ function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
   const s = doneSteps(steps, done.reminded);
   // The decision look (docs/cards.md "One look for every card"): the next steps are rows like a decision's options; a row
   // starts its step at once, its box (⇧1–9) ticks it, and "Start n steps" (⌘↵) starts the ticked ones, else the first.
-  const picks = usePicks(true, (idx) => p.onNextMany(idx.map((k) => s.keys[k]).filter((i) => i !== undefined), ""));
+  // Alternatives (report_done `one_of`: fix it with A or with B): no tick boxes, a row or Start starts exactly one.
+  const oneOf = !!done.oneOf;
+  const picks = usePicks(!oneOf, (idx) => p.onNextMany(idx.map((k) => s.keys[k]).filter((i) => i !== undefined), ""));
   const start = () => (picks.picked.length ? picks.send() : p.onNext(s.keys[0], ""));
   // With only reminders, 1 sets the first one (the card's main button).
   const firstRemind = s.main === "remind" ? remindAtOf(steps[s.remind[0]].at ?? "") : null;
@@ -1019,9 +1022,10 @@ function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
                       <span className="opt-label">{steps[i].label}</span>
                       {stepText(steps[i]) && <span className="opt-desc">{stepText(steps[i])}</span>}
                     </span>
+                    {k === 0 && s.keys.length > 1 && !/recommend/i.test(steps[i].label) && <span className="dock-rec">{tr("Recommended")}</span>}
                     {kindTag(steps[i].kind)}
                   </button>
-                  <PickBox on={picks.picked.includes(k)} n={k + 1} keys label={steps[i].label} onToggle={() => picks.toggle(k)} />
+                  {!oneOf && <PickBox on={picks.picked.includes(k)} n={k + 1} keys label={steps[i].label} onToggle={() => picks.toggle(k)} />}
                   <ExplainBtn n={k + 1} keys what="next step" label={steps[i].label} asked={questionsFor(done.qa, i).length > 0} onExplain={() => askOn(i, k + 1, steps[i].label)} />
                 </div>
                 <QuestionThread qa={done.qa} option={i} />
@@ -1043,8 +1047,9 @@ function DockDone({ p, done }: { p: DockProps; done: DoneEv }) {
       {/* The centred foot of every card: start the steps (⌘↵), Archive (E), Question or instructions (⌘I). */}
       <CardFoot task={task.id} card={done.id} onInstructions={instructions}>
         {s.keys.length > 0 && (
-          <Button variant="primary" onClick={start} kbd="⌘↵" tip={n ? tr("Starts the ticked steps") : tr("Starts the first, recommended step")}>
-            {n > 1 ? tr("Start {n} steps", { n }) : n === 1 ? tr("Start 1 step") : tr("Start step 1")}
+          <Button variant="primary" className="dock-start-btn" onClick={start} kbd="⌘↵" tip={n ? tr("Starts the ticked steps") : `${tr("Starts the first, recommended step")} · ${steps[s.keys[0]].label}`}>
+            {/* Nothing ticked: the button names the step it starts, so it reads like the row it stands for (not "step 1"). */}
+            <span className="dock-start-label">{n > 1 ? tr("Start {n} steps", { n }) : n === 1 ? tr("Start 1 step") : tr("Start: {step}", { step: steps[s.keys[0]].label })}</span>
           </Button>
         )}
         {s.main === "remind" && (

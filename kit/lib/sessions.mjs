@@ -52,7 +52,13 @@ function codexContext(text) {
 /** A Claude Code user line that is not the person's own words (command output, reminders, interrupt notes). */
 const CLAUDE_NOISE = /^\s*(<command-name>|<command-message>|<local-command-stdout>|<local-command-caveat>|<system-reminder>|\[Request interrupted)/
 
-const clip = (s, n = MAX_TEXT) => (s.length > n ? `${s.slice(0, n)}…` : s)
+/** `s` cut to `n` UTF-16 units with …, never between the two halves of an emoji: the half shows as a broken character
+ *  in the list and the imported chat (inboxsync.mjs `cutText` and web/imagerefs.ts `clip` are the same rule). */
+const clip = (s, n = MAX_TEXT) => {
+  if (s.length <= n) return s
+  const c = s.charCodeAt(n - 1)
+  return `${s.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n)}…`
+}
 const oneLine = (s, n = 120) => clip(s.replace(/\s+/g, ' ').trim(), n)
 
 /** How far the list reads into a session for the person's first words. */
@@ -542,11 +548,14 @@ export async function showSession(engine, id, { home = os.homedir() } = {}) {
   if (!/^[\w-]{8,80}$/.test(id ?? '')) return null
   let r = null
   if (engine === 'claude') {
-    // The newest copy, when the desktop app copied the session into several folders.
-    const f = claudeFiles(home)
+    // A newer copy may be incomplete while an older copy still has a readable transcript.
+    const copies = claudeFiles(home)
       .filter((x) => path.basename(x, '.jsonl') === id)
-      .sort((a, b) => mtime(b) - mtime(a))[0]
-    r = f ? readClaude(readLines(f), id) : null
+      .sort((a, b) => mtime(b) - mtime(a))
+    for (const file of copies) {
+      r = readClaude(readLines(file), id)
+      if (r) break
+    }
   } else if (engine === 'codex') {
     const { byThread, byRollout } = codexThreads(home)
     const f = byThread.get(id) ?? [...byThread.values()].find((x) => rolloutStem(x).endsWith(id))

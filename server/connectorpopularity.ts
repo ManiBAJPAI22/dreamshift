@@ -16,8 +16,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './store.ts';
 
-// The rule itself is the kit's (kit/lib/popularity.mjs), shared with kit/scripts/featured-suggest.mjs.
-export { DOMAIN_RANKS_URL, FEATURED_FLOOR, FEATURED_SIZE, KEEP_RANKS, byReach, featuredEligible, SHARED_HOSTS, hostOf, oneReachPerDomain, packageKey, popularityOf, rankOf, reachScore, readRanks, repoKey, trustedDomain, usageScore } from '../kit/lib/popularity.mjs';
+// The rule itself is the kit's (kit/lib/popularity.mjs).
+export { DOMAIN_RANKS_URL, KEEP_RANKS, LOW_USAGE_REACH, PICKS_SIZE, REACH_WEIGHT, SHARED_HOSTS, USAGE_FLOOR, hostOf, lowUsage, oneReachPerDomain, packageKey, popularityOf, rankOf, reachScore, readRanks, repoKey, trustedDomain, usageScore } from '../kit/lib/popularity.mjs';
 export type { Parts, Scored } from '../kit/lib/popularity.mjs';
 import { DOMAIN_RANKS_URL, readRanks } from '../kit/lib/popularity.mjs';
 
@@ -80,6 +80,14 @@ export class PopularityData implements PopularityLookup {
   rank(domain: string): number | null {
     return this.ranks.get(domain) ?? null;
   }
+  /** Whether the domain ranks are there (without them every entry's reach is 0 and stars alone would order the list). */
+  hasRanks(): boolean {
+    return this.ranks.size > 0;
+  }
+  /** Whether the domain ranks are missing but still on their way (a fetch runs or is due; never off the network). */
+  ranksPending(): boolean {
+    return !this.hasRanks() && this.network() && !!this.ranksUrl() && (!!this.running || this.ranksDue(this.now()));
+  }
   downloads(key: string): number | null {
     return this.s.downloads[key]?.[0] ?? null;
   }
@@ -94,7 +102,10 @@ export class PopularityData implements PopularityLookup {
         if (j?.v === 1) this.s = { v: 1, ranks: { ...NO_RANKS, ...j.ranks }, downloads: j.downloads ?? {}, stars: j.stars ?? {} };
       } catch {}
       try {
-        this.ranks = (await readRanks(new Blob([await fs.promises.readFile(this.ranksFile)]).stream())).ranks;
+        const url = this.ranksUrl();
+        // Never use saved ranks when reach is off (TASKDESK_DOMAIN_RANKS_URL=off) or from another list address.
+        if (url && (!this.s.ranks.url || this.s.ranks.url === url))
+          this.ranks = (await readRanks(new Blob([await fs.promises.readFile(this.ranksFile)]).stream())).ranks;
       } catch {}
       this.version++;
     })();
@@ -167,6 +178,8 @@ export class PopularityData implements PopularityLookup {
       this.s.ranks.try = now;
       try {
         await this.fetchRanks(url);
+        // The ranks count most: the short lists (connectorpicks.ts) build again now, not after every count is in.
+        this.version++;
       } catch (e) {
         console.log(`[connector-popularity] domain ranks not fetched, keeping the last ones: ${(e as Error).message}`);
       }
@@ -195,8 +208,9 @@ export class PopularityData implements PopularityLookup {
     const { ranks, bytes } = await readRanks(r.body);
     if (ranks.size < 1000) throw new Error(`only ${ranks.size} domains`);
     this.ranks = ranks;
-    // Kept as one domain per line in rank order (about 1.4 MB for the top 100,000).
-    const lines = [...ranks.entries()].sort((a, b) => a[1] - b[1]).map(([d]) => d);
+    // Kept as rank,domain lines (about 1.4 MB for the top 100,000), so a restart reads the same ranks back: a domain
+    // per line alone would give each one its position, not its rank (the list has gaps).
+    const lines = [...ranks.entries()].sort((a, b) => a[1] - b[1]).map(([d, r]) => `${r},${d}`);
     await fs.promises.mkdir(this.dir, { recursive: true });
     const tmp = `${this.ranksFile}.${process.pid}.tmp`;
     await fs.promises.writeFile(tmp, `${lines.join('\n')}\n`);

@@ -115,11 +115,12 @@ class Api(private val pairing: Pairing) {
         return this
     }
 
-    private suspend fun send(path: String, method: String = "GET", body: Map<String, Any?>? = null, key: String? = null): String {
+    /** `keyedAlways`: the caller's own key is one the server honours also without saying so (a new task's id). */
+    private suspend fun send(path: String, method: String = "GET", body: Map<String, Any?>? = null, key: String? = null, keyedAlways: Boolean = key != null): String {
         val text = body?.let { encode(it).toString() }
         // A reply sent again after its answer was lost carries the same key (SendKeys); other sends a new one.
         val k = key ?: if (ConnectionRules.isRead(method)) null else SendKeys.key(method, path, text)
-        return sendRaw(path, method, text?.toRequestBody(JSON_TYPE), key = k, keyedAlways = key != null, keyBody = text)
+        return sendRaw(path, method, text?.toRequestBody(JSON_TYPE), key = k, keyedAlways = keyedAlways, keyBody = text)
     }
 
     /** The calm words after a request waited its whole budget (docs/mesh.md "Requests and the connection"); the
@@ -177,6 +178,7 @@ class Api(private val pairing: Pairing) {
                     } else {
                         if (mesh != null) MeshNode.answered()
                         if (res.header(IDEMPOTENT_HEADER) == "1") SendKeys.serverDedups = true
+                        dev.taskdesk.mobile.RestartNotice.noteHeader(res.header(dev.taskdesk.mobile.RestartNotice.HEADER))
                         if (sendKey != null) SendKeys.answered(method, path, keyBody)
                         return@withContext res.use { r -> answer(r, where, ifNoneMatch, seen) }
                     }
@@ -299,16 +301,18 @@ class Api(private val pairing: Pairing) {
 
     /** The whole chat, decoded off the main thread: the poll calls it from the main dispatcher, and a long chat's JSON
      *  took several frames there on every load (the open chat stuttered while the agent worked). */
-    suspend fun events(id: String, folded: Boolean = false): List<ChatEvent> = events(id, folded, etag = null).first!!
+    suspend fun events(id: String, folded: Boolean = false, limit: Int? = null): List<ChatEvent> = events(id, folded, etag = null, limit = limit).first!!
     /** The open chat's poll, like the iPhone's `API.events(_:etag:)`: `etag` is the chat the app has, and an unchanged
      *  chat answers 304 (the events routes answer through jsonVersioned, web `routes/tasks.ts` and the phone listener
      *  `mobile.ts`): null events then, nothing downloaded and nothing decoded. Returns the events (null for a 304) and
-     *  the ETag of what the server has. */
-    suspend fun events(id: String, folded: Boolean, etag: String?): Pair<List<ChatEvent>?, String?> {
+     *  the ETag of what the server has. `limit`: only the chat's end (ChatPage); third: how many events are before it
+     *  (0: the whole chat). */
+    suspend fun events(id: String, folded: Boolean, etag: String?, limit: Int? = null): Triple<List<ChatEvent>?, String?, Int> {
         val seen = mutableMapOf<String, String>()
-        val text = sendRaw("/api/tasks/$id/events" + if (folded) "?folded=1" else "", "GET", null, ifNoneMatch = etag, seen = seen)
-        if (seen["status"] == "304") return null to (seen["etag"] ?: etag)
-        return withContext(Dispatchers.Default) { ChatPerf.decode { json.decodeFromString(ListSerializer(ChatEvent.serializer()), text) } } to seen["etag"]
+        val text = sendRaw(ChatPage.path(id, folded, limit), "GET", null, ifNoneMatch = etag, seen = seen)
+        if (seen["status"] == "304") return Triple(null, seen["etag"] ?: etag, 0)
+        val page = withContext(Dispatchers.Default) { ChatPerf.decode { ChatPage.decode(text) } }
+        return Triple(page.first, seen["etag"], page.second)
     }
     /** The hidden events of one server-folded finished turn (loaded on demand when the user expands the fold). */
     suspend fun foldEvents(id: String, fold: String): List<ChatEvent> {
@@ -319,6 +323,12 @@ class Api(private val pairing: Pairing) {
     suspend fun toolInput(taskId: String, eventId: String): String {
         val raw = send("/api/tasks/${enc(taskId)}/events/${enc(eventId)}/input")
         return json.parseToJsonElement(raw).jsonObject["input"]?.jsonPrimitive?.content ?: ""
+    }
+    /** A file path tapped in the chat (ChatPath, web/chatpath.ts): the server checks it and serves it in the local browser
+     *  (server/openpath.ts) and keeps it in the chat's pages; throws when it cannot (404: not found there). */
+    suspend fun openPath(taskId: String, path: String): TaskItem.PreviewRef {
+        val raw = send("/api/tasks/${enc(taskId)}/open-path", "POST", mapOf("path" to path))
+        return json.decodeFromJsonElement(TaskItem.PreviewRef.serializer(), json.parseToJsonElement(raw).jsonObject["page"]!!)
     }
     suspend fun me(): Me = json.decodeFromString(Me.serializer(), send("/api/me"))
 
@@ -359,6 +369,8 @@ class Api(private val pairing: Pairing) {
     suspend fun meshJoin(kind: String): MeshJoin = json.decodeFromString(MeshJoin.serializer(), send("/api/mesh/join", "POST", mapOf("kind" to kind)))
     /** The admin closed the "now uses the Dreamshift network" notice (server/meshswitch.ts): kept per person, gone on every app. */
     suspend fun meshSwitchSeen() { send("/api/mesh/switch-seen", "POST", emptyMap()) }
+    /** Closes a shared server's one-time notice on all the person's devices (GET /api/me `sharedChats`). */
+    suspend fun sharedChatsSeen() { send("/api/me/shared-chats-seen", "POST", emptyMap()) }
     /** A desktop app's "Connect from my phone" QR code (Pairing.parseAddComputer): the server sends that computer a
      *  join code of this person's own, sealed to the computer's public key `key`, which the person confirms there. An
      *  error carries the server's sentence. */
@@ -376,9 +388,11 @@ class Api(private val pairing: Pairing) {
     /** A reply: `continue` lets the agent go on (the task goes back to Working). `askId`: the card it answers.
      *  `voice`: a recording from `voice()`; `text` is then only the typed part (may be empty). */
     /** `note`: "option + note", the person's own text along with a picked option (server asks.ts withNote; the iPhone's
-     *  reply(note:)). The apps send none today: a pick never takes the reply box's text along (docs/cards.md). */
-    suspend fun reply(id: String, text: String, mode: String = "continue", askId: String? = null, voice: String? = null, client: Map<String, String>? = null, note: String? = null): String =
-        send("/api/tasks/$id/reply", "POST", buildMap {
+     *  reply(note:)). The apps send none today: a pick never takes the reply box's text along (docs/cards.md).
+     *  `key`: the reply's own Idempotency-Key (the outbox, TextOutbox.kt, keeps one per message for every try). */
+    suspend fun reply(id: String, text: String, mode: String = "continue", askId: String? = null, voice: String? = null, client: Map<String, String>? = null, note: String? = null, key: String? = null): String =
+        // Tried again within the request only when the server says it dedups (SendKeys.serverDedups), as before.
+        send("/api/tasks/$id/reply", "POST", key = key, keyedAlways = false, body = buildMap {
             put("text", text); put("mode", mode); if (askId != null) put("askId", askId); if (voice != null) put("voice", voice)
             if (!note.isNullOrEmpty()) put("note", note)
             // A bug offer's Send report: the phone's versions go into the report.

@@ -40,9 +40,12 @@ struct TaskPreview: Codable, Equatable, Hashable {
     var at: Double
     /// A file preview's file or folder on the server (server/tools.ts `sourcePath`); older servers leave it out.
     var path: String?
+    /// The person opened it (a path tapped or clicked in the chat, server/openpath.ts), not the agent: it never counts
+    /// as the agent's new page (`PreviewSeen.unseen`, web `pageToOpen`).
+    var byPerson: Bool = false
 
-    init(url: String, label: String, at: Double, path: String? = nil) { self.url = url; self.label = label; self.at = at; self.path = path }
-    private enum CodingKeys: String, CodingKey { case url, label, at, path }
+    init(url: String, label: String, at: Double, path: String? = nil, byPerson: Bool = false) { self.url = url; self.label = label; self.at = at; self.path = path; self.byPerson = byPerson }
+    private enum CodingKeys: String, CodingKey { case url, label, at, path, byPerson }
     /// Lenient: a row without a label or time still reads (a bad row must never fail the whole task list).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,6 +53,7 @@ struct TaskPreview: Codable, Equatable, Hashable {
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? 0
         path = try? c.decodeIfPresent(String.self, forKey: .path)
+        byPerson = (try? c.decodeIfPresent(Bool.self, forKey: .byPerson)) ?? false
     }
 }
 
@@ -60,9 +64,12 @@ struct TaskPreview: Codable, Equatable, Hashable {
 enum PreviewSeen {
     /// The newest page when it is newer than the one opened last (and than `since`), else nil.
     static func unseen(_ previews: [TaskPreview], seen: Double?, since: Double) -> TaskPreview? {
-        guard let p = previews.first, p.at > max(seen ?? 0, since) else { return nil }
+        guard let p = newest(previews), p.at > max(seen ?? 0, since) else { return nil }
         return p
     }
+
+    /// The agent's newest page: a page the person opened themselves (`byPerson`) is no news.
+    static func newest(_ previews: [TaskPreview]) -> TaskPreview? { previews.first { !$0.byPerson } }
 
     private static let sinceKey = "previewSeenSince"
     private static func key(_ task: String) -> String { "previewSeen." + task }
@@ -138,6 +145,81 @@ enum PreviewTap: Equatable {
     }
 
     private static func base(_ s: String) -> String { s.split(separator: "/").last.map(String.init) ?? "" }
+}
+
+/// A file path in the chat's inline code (web/chatpath.ts `chatPathOf`; the same cases in web/chatpath.cases.json,
+/// ChatPathTests): a tap opens it in the local browser (POST /api/tasks/<id>/open-path, server/openpath.ts). Markdown
+/// gives such code a link of `scheme`; TaskDetailView `openLink` asks the server.
+enum ChatPath {
+    struct Hit: Equatable { var path: String; var line: Int? }
+    static let scheme = "dreamshift-path"
+
+    private static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
+    private static func has(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+    private static let group = re(#"^\([A-Za-z0-9_.-]+\)[A-Za-z0-9_.-]*$"#)
+    private static let shellChar = re(#"[<>|"'`*?{}()$;,\\]"#)
+    private static let dollarName = re(#"\$(?=[A-Za-z_])"#)
+    private static let url = re(#"^[A-Za-z][A-Za-z0-9+.-]*://"#)
+    private static let lineTail = re(#"^(.*?)(?::(\d+)(?:-\d+)?)?(?::\d+)?$"#)
+    private static let named = re(#"^[^.].*\.[A-Za-z0-9]{1,10}$"#)
+    private static let dotName = re(#"^\.[A-Za-z0-9][A-Za-z0-9_.-]*$"#)
+    private static let known = re(#"^(Makefile|Dockerfile|LICENSE|README|Procfile|Gemfile)$"#)
+    private static let version = re(#"^v?\d+(\.\d+)+$"#)
+    private static let single = re(#"^[^.]{2,}.*\.[A-Za-z]{1,5}$"#)
+    private static let domain = re(#"\.(com|org|net|edu|gov|de|io|dev|ai|co|me|eu|id|us|uk|fr|ch|at|nl)$"#)
+
+    /// A path part that is a shell word or a call, not a name (route folders like "(marketing)" stay).
+    static func unfit(_ part: String) -> Bool {
+        let name = has(group, part) ? part.replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "") : part
+        let plain = dollarName.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "")
+        return has(shellChar, plain)
+    }
+
+    static func of(_ text: String) -> Hit? {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || s.utf16.count > 500 || s.contains(where: { $0.isWhitespace }) { return nil }
+        if s.lowercased().hasPrefix("file://") {
+            s = String(s.dropFirst("file://".count))
+            if s.lowercased().hasPrefix("localhost/") { s = String(s.dropFirst("localhost".count)) }
+            guard let d = s.removingPercentEncoding else { return nil }
+            s = d
+        } else if has(url, s) { return nil }
+        let ns = s as NSString
+        guard let m = lineTail.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        var p = ns.substring(with: m.range(at: 1))
+        let line: Int? = m.range(at: 2).location == NSNotFound ? nil : Int(ns.substring(with: m.range(at: 2)))
+        if p.hasPrefix("./") { p = String(p.dropFirst(2)) }
+        if p.isEmpty || p.contains(":") || p.hasPrefix("//") || p.hasPrefix("$") || (p.hasPrefix("~") && !p.hasPrefix("~/")) { return nil }
+        let home = p.hasPrefix("~/")
+        let abs = p.hasPrefix("/")
+        let body = home ? String(p.dropFirst(2)) : abs ? String(p.dropFirst(1)) : p
+        let folder = body.hasSuffix("/")
+        let parts = (folder ? String(body.dropLast()) : body).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) || parts.contains(where: unfit) { return nil }
+        // A folder: only with its full path ("~/site/", "/tmp/out/").
+        if folder { return (abs || home) && line == nil ? Hit(path: p, line: nil) : nil }
+        let last = parts[parts.count - 1]
+        guard has(named, last) || has(dotName, last) || has(known, last) else { return nil }
+        if parts.count == 1 && !abs && !home {
+            if has(version, last) { return nil }
+            if line == nil && (!has(single, last) || has(domain, last.lowercased())) { return nil }
+        }
+        return Hit(path: p, line: line)
+    }
+
+    /// The link Markdown puts on such inline code (`dreamshift-path:open?p=<path>`), and the path back from it.
+    static func link(_ path: String) -> URL? {
+        var c = URLComponents()
+        c.scheme = scheme
+        c.path = "open"
+        c.queryItems = [URLQueryItem(name: "p", value: path)]
+        return c.url
+    }
+
+    static func path(of url: URL) -> String? {
+        guard url.scheme == scheme else { return nil }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "p" }?.value
+    }
 }
 
 enum PreviewLink: Equatable {

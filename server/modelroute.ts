@@ -12,7 +12,10 @@ import { firstJsonObject } from './modeljson.ts';
 /** The provider and model id of "Automatic" on the wire (settings `use`, New task, POST /api/tasks). */
 export const AUTO_PROVIDER = 'auto';
 export const AUTO_MODEL = 'auto';
-export const isAuto = (v: { provider?: unknown; model?: unknown } | null | undefined) => !!v && (v.provider === AUTO_PROVIDER || v.model === AUTO_MODEL);
+/** Automatic: the provider `auto`, or the model `auto` without another provider (older clients, Claude). An agent's own
+ *  model called `auto` (Kiro, Cursor) is that agent's model, never Automatic. */
+export const isAuto = (v: { provider?: unknown; model?: unknown } | null | undefined) =>
+  !!v && (v.provider === AUTO_PROVIDER || (v.model === AUTO_MODEL && (!v.provider || v.provider === 'claude')));
 
 /** Reasoning effort levels Automatic can pick across engines (`low`, `medium`, `high`). */
 export type RouteEffort = 'low' | 'medium' | 'high';
@@ -149,8 +152,14 @@ export function parsePickIn(mode: RouteMode, text: string): RoutePick {
   }
   const p = parsePick(text);
   if (mode === 'economy') {
-    const hasModel = /"model"\s*:\s*"(opus|strong|sonnet|fast)"/.test(text);
-    const hasEffort = /"effort"\s*:\s*"(low|medium|high)"/.test(text);
+    let o: { model?: unknown; effort?: unknown } = {};
+    try {
+      o = (firstJsonObject(text, (j) => 'model' in j) ?? {}) as { model?: unknown; effort?: unknown };
+    } catch {
+      // below
+    }
+    const hasModel = o.model === 'opus' || o.model === 'strong' || o.model === 'sonnet' || o.model === 'fast';
+    const hasEffort = isRouteEffort(o.effort);
     if (!hasModel) {
       return {
         model: 'sonnet',
